@@ -1,0 +1,233 @@
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --page-background: #010101;
+  --surface-color: #191c1d;
+  --accent-color: #7022fc;
+  --text-color: #f5f5f5;
+  --muted-text-color: #b8b8b8;
+  --input-background: #191c1d;
+  --border-color: #383838;
+  --delete-color: #7022fc;
+}
+
+body.day-theme {
+  --page-background: #B6dfed;
+  --surface-color: #002941;
+  --accent-color: #fd6e6e;
+  --text-color: #002941;
+  --muted-text-color: #d7eaf0;
+  --input-background: #ffffff;
+  --border-color: #7baebe;
+  --delete-color: #fd6e6e;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  font-family: Arial, sans-serif;
+  background-color: var(--page-background);
+  color: var(--text-color);
+  transition: background-color 0.25s, color 0.25s;
+}
+
+/* Header: three separate sections */
+.header {
+  height: 70px;
+  width: 100%;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 24px;
+  background-color: var(--surface-color);
+  color: #ffffff;
+}
+
+.header-left,
+.header-center,
+.header-right {
+  display: flex;
+  align-items: center;
+  flex: 1;
+}
+
+.header-left {
+  justify-content: flex-start;
+}
+
+.header-center {
+  justify-content: center;
+}
+
+.header-right {
+  justify-content: flex-end;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: 21px;
+}
+
+.header-placeholder {
+  color: var(--muted-text-color);
+  font-size: 14px;
+}
+
+/* Minimal theme icon button */
+.theme-button {
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-color);
+  font-size: 25px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.theme-button:hover {
+  background-color: rgba(127, 127, 127, 0.18);
+}
+
+/* Sidebar stays fixed while the page scrolls */
+.sidebar {
+  position: fixed;
+  top: 70px;
+  left: 0;
+  bottom: 0;
+  width: 220px;
+  padding: 24px 18px;
+  background-color: var(--surface-color);
+  color: #ffffff;
+}
+
+.sidebar h2 {
+  margin: 0 0 22px;
+  font-size: 17px;
+}
+
+.sidebar nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar a {
+  padding: 10px;
+  border-radius: 5px;
+  color: var(--muted-text-color);
+  text-decoration: none;
+}
+
+.sidebar a:hover,
+.sidebar a.active {
+  background-color: var(--accent-color);
+  color: #ffffff;
+}
+
+.main-content {
+  flex: 1;
+  margin-left: 220px;
+  padding: 30px;
+}
+
+.todo-grid,
+.todo-input-grid {
+  display: grid;
+  grid-template-columns: 200px 150px 100px;
+  column-gap: 10px;
+  row-gap: 10px;
+  align-items: center;
+}
+
+.todo-input-grid {
+  margin-bottom: 20px;
+  align-items: stretch;
+}
+
+.name-input,
+.due-date-input {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background-color: var(--input-background);
+  color: var(--text-color);
+  font-size: 15px;
+}
+
+.add-todo-button,
+.delete-button {
+  border: none;
+  border-radius: 4px;
+  color: #ffffff;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.add-todo-button {
+  background-color: var(--accent-color);
+}
+
+.delete-button {
+  padding: 10px 0;
+  background-color: var(--delete-color);
+}
+
+@media (max-width: 700px) {
+  .sidebar {
+    width: 160px;
+  }
+
+  .main-content {
+    margin-left: 160px;
+    padding: 20px 12px;
+  }
+
+  .todo-grid,
+  .todo-input-grid {
+    grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) 75px;
+  }
+
+  .header {
+    padding: 0 12px;
+  }
+}
+.datetime-container {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.clock {
+  font-size: 19px;
+  font-weight: bold;
+  color: var(--accent-color);
+}
+
+.date {
+  font-size: 12px;
+  color: var(--muted-text-color);
+}
+.footer {
+  margin-left: 220px;
+  padding: 20px;
+  text-align: center;
+  color: #731328;
+  font-size: 13px;
+  border-top: 1px solid var(--border-color);
+}
+.js-filter-button:hover,
+.js-filter-button.active {
+  background-color: var(--accent-color);
+  color: white;
+}

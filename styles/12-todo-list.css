@@ -181,26 +181,17 @@ body {
   padding: 10px 0;
   background-color: var(--delete-color);
 }
-
-@media (max-width: 700px) {
-  .sidebar {
-    width: 160px;
-  }
-
-  .main-content {
-    margin-left: 160px;
-    padding: 20px 12px;
-  }
-
-  .todo-grid,
-  .todo-input-grid {
-    grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) 75px;
-  }
-
-  .header {
-    padding: 0 12px;
-  }
+.todo-item {
+  display: contents;
 }
+
+/* day theme: make the empty message readable */
+.empty-message {
+  color: var(--text-color);
+  opacity: 0.7;
+}
+
+
 .datetime-container {
   display: flex;
   flex-direction: column;
@@ -230,4 +221,207 @@ body {
 .js-filter-button.active {
   background-color: var(--accent-color);
   color: white;
+}
+/* Task row: checkbox + name */
+.task-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+/* Hide the native checkbox but keep it usable with the keyboard */
+.task-checkbox {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+/* The custom round checkbox */
+.custom-check {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--accent-color);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+
+/* The tick, hidden until checked */
+.custom-check::after {
+  content: '✓';
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: bold;
+  transform: scale(0);
+  transition: transform 0.15s ease-out;
+}
+
+.task-label:hover .custom-check {
+  box-shadow: 0 0 0 4px rgba(127, 127, 127, 0.25);
+}
+
+.task-checkbox:checked + .custom-check {
+  background-color: var(--accent-color);
+}
+
+.task-checkbox:checked + .custom-check::after {
+  transform: scale(1);
+}
+
+/* Keyboard focus ring */
+.task-checkbox:focus-visible + .custom-check {
+  outline: 2px solid var(--text-color);
+  outline-offset: 2px;
+}
+
+/* Finished tasks (visible in the Completed view) */
+.task-label.done .task-name {
+  text-decoration: line-through;
+  opacity: 0.5;
+}
+
+/* [7] overdue dates */
+.overdue {
+  color: #ff5c5c;
+  font-weight: bold;
+}
+
+@media (max-width: 700px) {
+
+  /* Compact header */
+  .header {
+    height: 60px;
+    padding: 0 10px;
+  }
+
+  .header h1 {
+    font-size: 17px;
+  }
+
+  .header-left {
+    flex: 0 0 auto;
+  }
+
+  .header-center {
+    flex: 1;
+    justify-content: flex-start;
+    padding-left: 6px;
+  }
+
+  .header-right {
+    flex: 0 0 auto;
+  }
+
+  .clock {
+    font-size: 16px;
+  }
+
+  .date {
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  /* Sidebar becomes a tab bar under the header */
+  .sidebar {
+    position: sticky;
+    top: 60px;
+    bottom: auto;
+    z-index: 1;
+    width: 100%;
+    padding: 8px;
+  }
+
+  .sidebar h2 {
+    display: none;
+  }
+
+  .sidebar nav {
+    flex-direction: row;
+    gap: 6px;
+    overflow-x: auto;
+  }
+
+  .sidebar a {
+    flex: 1;
+    padding: 10px 6px;
+    text-align: center;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  /* Remove the desktop sidebar offset */
+  .main-content {
+    margin-left: 0;
+    padding: 16px 12px;
+  }
+
+  .footer {
+    margin-left: 0;
+  }
+
+  /* Input area: name on top, date + Add below */
+  .todo-input-grid {
+    grid-template-columns: 1fr auto;
+  }
+
+  .name-input {
+    grid-column: 1 / -1;
+  }
+
+  .name-input,
+  .due-date-input {
+    padding: 12px;
+    font-size: 16px; /* stops iPhones zooming in on focus */
+  }
+
+  .add-todo-button {
+    padding: 0 26px;
+    font-size: 16px;
+  }
+
+  /* Tasks as cards */
+  .todo-grid {
+    grid-template-columns: 1fr;
+    row-gap: 12px;
+  }
+
+  .todo-item {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "name delete"
+      "date delete";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: var(--surface-color);
+    color: #ffffff;
+  }
+
+  .task-label {
+    grid-area: name;
+    overflow-wrap: anywhere;
+  }
+
+  .todo-date {
+    grid-area: date;
+    padding-left: 32px; /* lines up under the task name */
+    font-size: 13px;
+    color: var(--muted-text-color);
+  }
+
+  .todo-item .overdue {
+    color: #ff5c5c;
+  }
+
+  .todo-item .delete-button {
+    grid-area: delete;
+    padding: 10px 16px;
+  }
 }

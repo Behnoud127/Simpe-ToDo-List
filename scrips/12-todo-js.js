@@ -1,12 +1,13 @@
 // ===== TOP OF FILE =====
 
 // [1] Replaces your old `const todoList = [{ name: 'Read A Book', ... }];`
-const todoList = JSON.parse(localStorage.getItem('todoList')) || [];
+let todoList = [];            // now loaded per user after login
 let currentFilter = 'all';
+let currentUser = null;
 
-// [1] New function, put it right under the variables
 function saveTodos() {
-  localStorage.setItem('todoList', JSON.stringify(todoList));
+  if (!currentUser) return;
+  localStorage.setItem('todoList:' + currentUser, JSON.stringify(todoList));
 }
 
 // [2] New function, anywhere above renderTodoList()
@@ -16,7 +17,7 @@ function escapeHTML(text) {
   return div.innerHTML;
 }
 
-renderTodoList();
+
 
 
 // ===== renderTodoList() =====
@@ -199,4 +200,228 @@ document.querySelectorAll('.js-filter-button')
     button.classList.add('active');
     renderTodoList();
   });
+});
+
+/* ===== Accounts ===== */
+
+const authOverlay = document.querySelector('.js-auth-overlay');
+const authTitle = document.querySelector('.js-auth-title');
+const authUsername = document.querySelector('.js-auth-username');
+const authPassword = document.querySelector('.js-auth-password');
+const authConfirm = document.querySelector('.js-auth-confirm');
+const authError = document.querySelector('.js-auth-error');
+const authSubmit = document.querySelector('.js-auth-submit');
+const authSwitch = document.querySelector('.js-auth-switch');
+const rememberBox = document.querySelector('.js-remember');
+const userNameLabel = document.querySelector('.js-user-name');
+
+let isSignUpMode = false;
+
+function getUsers() {
+  return JSON.parse(localStorage.getItem('users')) || {};
+}
+
+function bufferToHex(buffer) {
+  return Array.from(new Uint8Array(buffer))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+// Turns a password into a salted hash (PBKDF2). Same password + same salt = same hash.
+async function hashPassword(password, saltHex) {
+  const salt = saltHex
+    ? Uint8Array.from(saltHex.match(/.{2}/g).map((h) => parseInt(h, 16)))
+    : crypto.getRandomValues(new Uint8Array(16));
+
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+  );
+
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    key, 256
+  );
+
+  return { salt: bufferToHex(salt), hash: bufferToHex(bits) };
+}
+
+async function signUp(username, password) {
+  const users = getUsers();
+
+  if (users[username]) {
+    return 'That username is already taken.';
+  }
+
+  const { salt, hash } = await hashPassword(password);
+  users[username] = { salt, hash };
+  localStorage.setItem('users', JSON.stringify(users));
+  return null; // null means success
+}
+
+async function logIn(username, password) {
+  const user = getUsers()[username];
+
+  if (!user) {
+    return 'Wrong username or password.';
+  }
+
+  const { hash } = await hashPassword(password, user.salt);
+
+  if (hash !== user.hash) {
+    return 'Wrong username or password.';
+  }
+
+  return null;
+}
+
+/* ===== Session ===== */
+
+function showApp(username) {
+  currentUser = username;
+  todoList = JSON.parse(localStorage.getItem('todoList:' + username)) || [];
+  userNameLabel.textContent = username;
+  authOverlay.hidden = true;
+  renderTodoList();
+}
+
+function startSession(username, remember) {
+  localStorage.removeItem('currentUser');
+  sessionStorage.removeItem('currentUser');
+
+  // Remember me → survives closing the browser. Otherwise → ends with the tab.
+  (remember ? localStorage : sessionStorage).setItem('currentUser', username);
+
+  showApp(username);
+}
+
+function logOut() {
+  closeSettings();            // new line
+  localStorage.removeItem('currentUser');
+  sessionStorage.removeItem('currentUser');
+  currentUser = null;
+  todoList = [];
+  authPassword.value = '';
+  authConfirm.value = '';
+  authError.textContent = '';
+  authOverlay.hidden = false;
+}
+
+/* ===== Panel behaviour ===== */
+
+function setAuthMode(signUp) {
+  isSignUpMode = signUp;
+  authTitle.textContent = signUp ? 'Create account' : 'Log in';
+  authSubmit.textContent = signUp ? 'Create account' : 'Log in';
+  authSwitch.textContent = signUp ? 'Already have an account? Log in' : 'No account? Create one';
+  authConfirm.hidden = !signUp;
+  authPassword.autocomplete = signUp ? 'new-password' : 'current-password';
+  authError.textContent = '';
+}
+
+async function handleAuthSubmit() {
+  const username = authUsername.value.trim().toLowerCase();
+  const password = authPassword.value;
+
+  if (username.length < 3) {
+    authError.textContent = 'Username must be at least 3 characters.';
+    return;
+  }
+
+  if (password.length < 6) {
+    authError.textContent = 'Password must be at least 6 characters.';
+    return;
+  }
+
+  if (!window.crypto || !crypto.subtle) {
+    authError.textContent = 'Needs https or localhost (try VS Code Live Server).';
+    return;
+  }
+
+  let error;
+
+  if (isSignUpMode) {
+    if (password !== authConfirm.value) {
+      authError.textContent = 'Passwords do not match.';
+      return;
+    }
+    error = await signUp(username, password);
+  } else {
+    error = await logIn(username, password);
+  }
+
+  if (error) {
+    authError.textContent = error;
+    return;
+  }
+
+  startSession(username, rememberBox.checked);
+}
+
+authSubmit.addEventListener('click', handleAuthSubmit);
+authSwitch.addEventListener('click', () => setAuthMode(!isSignUpMode));
+document.querySelector('.js-logout-button').addEventListener('click', logOut);
+
+[authUsername, authPassword, authConfirm].forEach((input) => {
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      handleAuthSubmit();
+    }
+  });
+});
+
+/* ===== On page load: auto-login if remembered ===== */
+
+const savedUser =
+  localStorage.getItem('currentUser') || sessionStorage.getItem('currentUser');
+
+if (savedUser && getUsers()[savedUser]) {
+  showApp(savedUser);
+}
+
+
+/* ===== Settings panel ===== */
+
+const settingsButton = document.querySelector('.js-settings-button');
+const settingsPanel = document.querySelector('.js-settings-panel');
+
+function openSettings() {
+  settingsPanel.hidden = false;
+  settingsButton.setAttribute('aria-expanded', 'true');
+}
+
+function closeSettings() {
+  settingsPanel.hidden = true;
+  settingsButton.setAttribute('aria-expanded', 'false');
+}
+
+settingsButton.addEventListener('click', () => {
+  if (settingsPanel.hidden) {
+    openSettings();
+  } else {
+    closeSettings();
+  }
+});
+
+document.querySelector('.js-settings-close')
+  .addEventListener('click', closeSettings);
+
+// Click anywhere outside the panel closes it
+document.addEventListener('click', (event) => {
+  if (settingsPanel.hidden) {
+    return;
+  }
+
+  const clickedInsidePanel = settingsPanel.contains(event.target);
+  const clickedGear = settingsButton.contains(event.target);
+
+  if (!clickedInsidePanel && !clickedGear) {
+    closeSettings();
+  }
+});
+
+// Escape key closes it
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    closeSettings();
+  }
 });

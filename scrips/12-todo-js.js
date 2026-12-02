@@ -1,18 +1,41 @@
-const todoList = [{
-  name: 'Read A Book',
-  dueDate: '2026-12-30'
-}];
+// ===== TOP OF FILE =====
+
+// [1] Replaces your old `const todoList = [{ name: 'Read A Book', ... }];`
+const todoList = JSON.parse(localStorage.getItem('todoList')) || [];
 let currentFilter = 'all';
+
+// [1] New function, put it right under the variables
+function saveTodos() {
+  localStorage.setItem('todoList', JSON.stringify(todoList));
+}
+
+// [2] New function, anywhere above renderTodoList()
+function escapeHTML(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
 renderTodoList();
 
+
+// ===== renderTodoList() =====
 function renderTodoList() {
   let todoListHTML = '';
+  const today = new Date().toLocaleDateString('en-CA');
 
-    const today = new Date().toLocaleDateString('en-CA');
-
-    const filteredTodoList = todoList
+  const filteredTodoList = todoList
     .map((todoObject, index) => ({...todoObject, index}))
-    .filter((todoObject) => {
+   .filter((todoObject) => {
+      // Completed view: only finished tasks
+      if (currentFilter === 'completed') {
+        return todoObject.done;
+      }
+
+      // Every other view: hide finished tasks
+      if (todoObject.done) {
+        return false;
+      }
 
       if (currentFilter === 'today') {
         return todoObject.dueDate === today;
@@ -23,29 +46,57 @@ function renderTodoList() {
       }
 
       return true;
+    });
 
-  });
+  // [9] Sort: goes AFTER the filter, BEFORE the forEach
+  filteredTodoList.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
   filteredTodoList.forEach((todoObject) => {
-    const name = todoObject.name;
+    const name = escapeHTML(todoObject.name);          // [2] wrap the name
     const dueDate = todoObject.dueDate;
 
-    const html =
-      `<div>
-        ${name}
-      </div>
-      <div>${dueDate}</div>
+    // [7] overdue check, inside the forEach
+    const isOverdue = todoObject.dueDate < today && !todoObject.done;
+
+    // [6] + [7] the template now has checkbox, done class, overdue class
+   const html =
+    `<div class="todo-item">
+      <label class="task-label ${todoObject.done ? 'done' : ''}">
+        <input type="checkbox" class="task-checkbox"
+          ${todoObject.done ? 'checked' : ''}
+          onchange="toggleDone(${todoObject.index})">
+        <span class="custom-check"></span>
+        <span class="task-name">${name}</span>
+      </label>
+      <div class="todo-date ${isOverdue ? 'overdue' : ''}">${dueDate}</div>
       <button onclick="
-       todoList.splice(${todoObject.index}, 1);
+        todoList.splice(${todoObject.index}, 1);
+        saveTodos();
         renderTodoList();
-      " class="delete-button">Delete</button>`;
+      " class="delete-button">Delete</button>
+    </div>`;
 
     todoListHTML += html;
   });
 
+  // [8] Empty message: goes AFTER the forEach, BEFORE the innerHTML line
+  if (filteredTodoList.length === 0) {
+    todoListHTML = '<p class="empty-message">Nothing here yet 🎉</p>';
+  }
+
   document.querySelector('.js-todo-list').innerHTML = todoListHTML;
 }
 
+
+// ===== NEW: toggleDone() [6], put it right after renderTodoList() =====
+function toggleDone(index) {
+  todoList[index].done = !todoList[index].done;
+  saveTodos();
+  renderTodoList();
+}
+
+
+// ===== addTodo() =====
 function addTodo() {
   const inputElement = document.querySelector('.js-input');
   const name = inputElement.value;
@@ -63,46 +114,67 @@ function addTodo() {
     return;
   }
 
+  // [6] added done: false
   todoList.push({
     name: name,
-    dueDate: dueDate
+    dueDate: dueDate,
+    done: false
   });
 
-  console.log(todoList);
+  saveTodos();            // [1] new line here (you can also delete console.log)
 
   inputElement.value = '';
   renderTodoList();
 }
 
-/* Theme switch */
+// [4] New: Enter key, put it right after addTodo()
+document.querySelector('.js-input').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    addTodo();
+  }
+});
+
+
+// ===== Theme switch =====
 const themeButton = document.querySelector('.js-theme-button');
 const themeIcon = document.querySelector('.js-theme-icon');
 
-themeButton.addEventListener('click', () => {
-  const isNightTheme = document.body.classList.contains('night-theme');
+// [10] New helper, put it above the click handler
+function applyTheme(theme) {
+  const isDay = theme === 'day-theme';
+  document.body.classList.remove('night-theme', 'day-theme');
+  document.body.classList.add(theme);
+  themeIcon.textContent = isDay ? '☾' : '☼';
+  themeButton.setAttribute('aria-label', isDay ? 'Switch to night theme' : 'Switch to day theme');
+}
 
-  if (isNightTheme) {
-    document.body.classList.replace('night-theme', 'day-theme');
-    themeIcon.textContent = '☾';
-    themeButton.setAttribute('aria-label', 'Switch to night theme');
-  } else {
-    document.body.classList.replace('day-theme', 'night-theme');
-    themeIcon.textContent = '☼';
-    themeButton.setAttribute('aria-label', 'Switch to day theme');
-  }
+// [10] Load saved theme on page start
+applyTheme(localStorage.getItem('theme') || 'night-theme');
+
+// [10] Your click handler becomes this (replaces the old one)
+themeButton.addEventListener('click', () => {
+  const newTheme = document.body.classList.contains('night-theme') ? 'day-theme' : 'night-theme';
+  applyTheme(newTheme);
+  localStorage.setItem('theme', newTheme);
 });
+
 
 /* Live Clock and Date */
 
 function updateDateTime() {
-  const now = new Date();
-
   const clockElement = document.querySelector('.js-clock');
   const dateElement = document.querySelector('.js-date');
 
-  clockElement.innerHTML = now.toLocaleTimeString('en-GB');
+  if (!clockElement || !dateElement) {
+    console.error('Clock elements not found. Check js-clock and js-date in the HTML.');
+    return;
+  }
 
-  dateElement.innerHTML = now.toLocaleDateString('en-GB', {
+  const now = new Date();
+
+  clockElement.textContent = now.toLocaleTimeString('en-GB');
+
+  dateElement.textContent = now.toLocaleDateString('en-GB', {
     weekday: 'long',
     day: 'numeric',
     month: 'long',
@@ -111,27 +183,20 @@ function updateDateTime() {
 }
 
 updateDateTime();
-
 setInterval(updateDateTime, 1000);
 
-/* Sidebar Filters */
-
+// ===== Sidebar filters =====
 document.querySelectorAll('.js-filter-button')
 .forEach((button) => {
-
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (event) => {
+    event.preventDefault();          // [5] new first line
 
     currentFilter = button.dataset.filter;
 
     document.querySelectorAll('.js-filter-button')
-      .forEach((btn) => {
-        btn.classList.remove('active');
-      });
+      .forEach((btn) => btn.classList.remove('active'));
 
     button.classList.add('active');
-
     renderTodoList();
-
   });
-
 });

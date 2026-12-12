@@ -1,140 +1,306 @@
-// ===== TOP OF FILE =====
-
-// [1] Replaces your old `const todoList = [{ name: 'Read A Book', ... }];`
-let todoList = [];            // now loaded per user after login
+// ===== Data =====
+let todoList = [];            // loaded per user after login
 let currentFilter = 'all';
 let currentUser = null;
+let editingId = null;         // id of the task being edited
+let deletedTask = null;       // kept so Delete can be undone
+let toastTimer;
+let calMonth = new Date();
+let selectedDate = dateKey(new Date());
 
-function saveTodos() {
-  if (!currentUser) return;
-  localStorage.setItem('todoList:' + currentUser, JSON.stringify(todoList));
+const $ = (selector) => document.querySelector(selector);
+const nameInput = $('.js-input');
+const dateInput = $('.js-due-date-input');
+const timeInput = $('.js-due-time-input');
+
+// Reads saved JSON without crashing if it is missing or damaged
+function readJSON(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || fallback;
+  } catch {
+    return fallback;
+  }
 }
 
-// [2] New function, anywhere above renderTodoList()
+function newId() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// ===== Database =====
+const toRow = (t) => ({ id: t.id, user_id: currentUser, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done });
+const fromRow = (r) => ({ id: r.id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done });
+
+let writeQueue = Promise.resolve(); // saves run one at a time, in order
+
+function write(request) {
+  writeQueue = writeQueue.then(async () => {
+    const { error } = await request();
+    if (error) showToast('Not saved. Check your connection and try again.');
+  });
+}
+
+function saveTask(task) {
+  const row = toRow(task);
+  write(() => db.from('tasks').upsert(row));
+}
+
+function removeTask(id) {
+  write(() => db.from('tasks').delete().eq('id', id));
+}
+
+async function loadTodos() {
+  const user = currentUser;
+  await writeQueue;
+  const { data, error } = await db.from('tasks').select('*');
+  if (user !== currentUser) return;
+  if (error) {
+    showToast('Could not load your tasks. Reload to try again.');
+    return;
+  }
+  todoList = data.map(fromRow);
+  renderTodoList();
+}
+
 function escapeHTML(text) {
   const div = document.createElement('div');
   div.textContent = text;
   return div.innerHTML;
 }
 
+// ===== Dates and time left =====
+function dateKey(date) {
+  return date.toLocaleDateString('en-CA'); // YYYY-MM-DD in local time
+}
 
+// A task without a time is due at the end of its day
+function dueMoment(task) {
+  return new Date(`${task.dueDate}T${task.dueTime || '23:59'}`);
+}
 
+function formatDay(key) {
+  return new Date(key + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
 
-// ===== renderTodoList() =====
+function timeLeft(task) {
+  const diff = dueMoment(task) - new Date();
+  const minutes = Math.floor(Math.abs(diff) / 60000);
+  const d = Math.floor(minutes / 1440);
+  const h = Math.floor((minutes % 1440) / 60);
+  const m = minutes % 60;
+  const amount = d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+  return diff < 0 ? `Overdue by ${amount}` : `${amount} left`;
+}
+
+// ===== Drawing the screen =====
 function renderTodoList() {
-  let todoListHTML = '';
-  const today = new Date().toLocaleDateString('en-CA');
+  const today = dateKey(new Date());
+  const isCalendar = currentFilter === 'calendar';
 
-  const filteredTodoList = todoList
-    .map((todoObject, index) => ({...todoObject, index}))
-   .filter((todoObject) => {
-      // Completed view: only finished tasks
-      if (currentFilter === 'completed') {
-        return todoObject.done;
-      }
+  const shown = todoList.filter((t) => {
+    if (isCalendar) return t.dueDate === selectedDate;
+    if (currentFilter === 'completed') return t.done;
+    if (t.done) return false;
+    if (currentFilter === 'today') return t.dueDate === today;
+    if (currentFilter === 'upcoming') return t.dueDate > today;
+    return true;
+  });
+  shown.sort((a, b) => a.done - b.done || dueMoment(a) - dueMoment(b));
 
-      // Every other view: hide finished tasks
-      if (todoObject.done) {
-        return false;
-      }
-
-      if (currentFilter === 'today') {
-        return todoObject.dueDate === today;
-      }
-
-      if (currentFilter === 'upcoming') {
-        return todoObject.dueDate > today;
-      }
-
-      return true;
-    });
-
-  // [9] Sort: goes AFTER the filter, BEFORE the forEach
-  filteredTodoList.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
-
-  filteredTodoList.forEach((todoObject) => {
-    const name = escapeHTML(todoObject.name);          // [2] wrap the name
-    const dueDate = todoObject.dueDate;
-
-    // [7] overdue check, inside the forEach
-    const isOverdue = todoObject.dueDate < today && !todoObject.done;
-
-    // [6] + [7] the template now has checkbox, done class, overdue class
-   const html =
-    `<div class="todo-item">
-      <label class="task-label ${todoObject.done ? 'done' : ''}">
-        <input type="checkbox" class="task-checkbox"
-          ${todoObject.done ? 'checked' : ''}
-          onchange="toggleDone(${todoObject.index})">
+  $('.js-todo-list').innerHTML = shown.map((t) => {
+    const overdue = !t.done && dueMoment(t) < new Date();
+    return `<article class="task-card panel ${overdue ? 'is-overdue' : ''}" data-id="${escapeHTML(t.id)}">
+      <label class="task-label ${t.done ? 'done' : ''}">
+        <input type="checkbox" class="task-checkbox" data-action="toggle" ${t.done ? 'checked' : ''}>
         <span class="custom-check"></span>
-        <span class="task-name">${name}</span>
+        <span class="task-name">${escapeHTML(t.name)}</span>
       </label>
-      <div class="todo-date ${isOverdue ? 'overdue' : ''}">${dueDate}</div>
-      <button onclick="
-        todoList.splice(${todoObject.index}, 1);
-        saveTodos();
-        renderTodoList();
-      " class="delete-button">Delete</button>
-    </div>`;
+      <div class="task-meta">
+        <span>${formatDay(t.dueDate)}${t.dueTime ? ', ' + escapeHTML(t.dueTime) : ''}</span>
+        <span class="badge">${t.done ? 'Done' : timeLeft(t)}</span>
+      </div>
+      <div class="task-actions">
+        <button class="plain-button" data-action="edit">Edit</button>
+        <button class="plain-button" data-action="delete">Delete</button>
+      </div>
+    </article>`;
+  }).join('') || `<p class="empty-message">${isCalendar ? 'No tasks on this day.' : 'No tasks here. Add one above.'}</p>`;
 
-    todoListHTML += html;
-  });
+  $('.js-calendar').hidden = !isCalendar;
+  $('.summary').hidden = isCalendar;
+  $('.task-form').hidden = isCalendar;
+  $('.js-list-title').textContent = isCalendar ? formatDay(selectedDate) : $('.js-filter-button.active').textContent;
+  if (isCalendar) renderCalendar();
+  renderSummary();
+}
 
-  // [8] Empty message: goes AFTER the forEach, BEFORE the innerHTML line
-  if (filteredTodoList.length === 0) {
-    todoListHTML = '<p class="empty-message">Nothing here yet 🎉</p>';
+function renderSummary() {
+  const open = todoList.filter((t) => !t.done).sort((a, b) => dueMoment(a) - dueMoment(b));
+  const done = todoList.length - open.length;
+  const overdue = open.filter((t) => dueMoment(t) < new Date()).length;
+  const next = open.find((t) => dueMoment(t) >= new Date());
+
+  $('.js-summary-main').textContent = `${open.length} ${open.length === 1 ? 'task' : 'tasks'} left`;
+  $('.js-summary-sub').textContent = [
+    `${done} of ${todoList.length} done.`,
+    overdue ? `${overdue} overdue.` : '',
+    next ? `Next: ${next.name} (${timeLeft(next)}).` : ''
+  ].join(' ');
+  $('.js-progress').value = todoList.length ? done / todoList.length : 0;
+}
+
+function renderCalendar() {
+  const year = calMonth.getFullYear();
+  const month = calMonth.getMonth();
+  const offset = (new Date(year, month, 1).getDay() + 6) % 7; // week starts Monday
+  const days = new Date(year, month + 1, 0).getDate();
+
+  $('.js-cal-title').textContent = calMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+
+  let html = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<b>${d}</b>`).join('');
+  html += '<span></span>'.repeat(offset);
+
+  for (let day = 1; day <= days; day++) {
+    const key = dateKey(new Date(year, month, day));
+    const tasks = todoList.filter((t) => t.dueDate === key).sort((a, b) => dueMoment(a) - dueMoment(b));
+    const classes = ['cal-day', key === dateKey(new Date()) && 'is-today', key === selectedDate && 'is-selected'].filter(Boolean).join(' ');
+    const chips = tasks.slice(0, 2)
+      .map((t) => `<span class="chip ${t.done ? 'chip-done' : ''}">${escapeHTML((t.dueTime ? t.dueTime + ' ' : '') + t.name)}</span>`)
+      .join('');
+    const more = tasks.length > 2 ? `<small>+${tasks.length - 2} more</small>` : '';
+    const count = tasks.length ? `<i>${tasks.length}</i>` : '';
+    html += `<button class="${classes}" data-date="${key}" aria-label="${formatDay(key)}, ${tasks.length} tasks">${day}${count}${chips}${more}</button>`;
   }
-
-  document.querySelector('.js-todo-list').innerHTML = todoListHTML;
+  $('.js-cal-grid').innerHTML = html;
 }
 
-
-// ===== NEW: toggleDone() [6], put it right after renderTodoList() =====
-function toggleDone(index) {
-  todoList[index].done = !todoList[index].done;
-  saveTodos();
-  renderTodoList();
+// ===== Actions =====
+function showToast(text, canUndo = false) {
+  clearTimeout(toastTimer);
+  $('.js-toast-text').textContent = text;
+  $('.js-undo').hidden = !canUndo;
+  $('.js-toast').hidden = false;
+  toastTimer = setTimeout(() => { $('.js-toast').hidden = true; }, 6000);
 }
 
+function resetForm() {
+  editingId = null;
+  nameInput.value = '';
+  timeInput.value = '';
+  dateInput.value = currentFilter === 'calendar' ? selectedDate : dateKey(new Date());
+  $('.js-add-button').textContent = 'Add task';
+  $('.js-cancel-edit').hidden = true;
+  $('.js-form-error').textContent = '';
+}
 
-// ===== addTodo() =====
 function addTodo() {
-  const inputElement = document.querySelector('.js-input');
-  const name = inputElement.value;
-
-  const dateInputElement = document.querySelector('.js-due-date-input');
-  const dueDate = dateInputElement.value;
-
-  if (name.trim() === '') {
-    alert('Todo Name field is necessary.');
+  const name = nameInput.value.trim();
+  if (!name || !dateInput.value) {
+    $('.js-form-error').textContent = !name ? 'Type a task name.' : 'Choose a due date.';
     return;
   }
 
-  if (dueDate === '') {
-    alert('Due Date field is necessary.');
-    return;
+  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value };
+  const existing = todoList.find((t) => t.id === editingId);
+  const task = existing || { id: newId(), done: false };
+  Object.assign(task, details);
+  if (!existing) todoList.push(task);
+
+  if (currentFilter === 'calendar') {
+    selectedDate = details.dueDate;
+    calMonth = new Date(selectedDate + 'T12:00');
   }
-
-  // [6] added done: false
-  todoList.push({
-    name: name,
-    dueDate: dueDate,
-    done: false
-  });
-
-  saveTodos();            // [1] new line here (you can also delete console.log)
-
-  inputElement.value = '';
+  saveTask(task);
+  resetForm();
   renderTodoList();
+  showToast(existing ? 'Task saved' : 'Task added');
+  nameInput.focus();
 }
 
-// [4] New: Enter key, put it right after addTodo()
-document.querySelector('.js-input').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') {
-    addTodo();
-  }
+$('.js-add-button').addEventListener('click', addTodo);
+$('.js-cancel-edit').addEventListener('click', resetForm);
+[nameInput, dateInput, timeInput].forEach((input) => {
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') addTodo();
+  });
 });
 
+// One listener handles every task's checkbox, Edit and Delete
+$('.js-todo-list').addEventListener('click', (event) => {
+  const action = event.target.dataset.action;
+  if (!action) return;
+  const id = event.target.closest('.task-card').dataset.id;
+  const index = todoList.findIndex((t) => t.id === id);
+  if (index < 0) return;
+  const task = todoList[index];
+
+  if (action === 'edit') {
+    if (currentFilter === 'calendar') $('[data-filter="all"]').click();
+    editingId = id;
+    nameInput.value = task.name;
+    dateInput.value = task.dueDate;
+    timeInput.value = task.dueTime;
+    $('.js-add-button').textContent = 'Save task';
+    $('.js-cancel-edit').hidden = false;
+    nameInput.focus();
+    return;
+  }
+
+  if (action === 'toggle') {
+    task.done = !task.done;
+    saveTask(task);
+  }
+  if (action === 'delete') {
+    deletedTask = task;
+    todoList.splice(index, 1);
+    removeTask(id);
+    if (editingId === id) resetForm();
+    showToast('Task deleted', true);
+  }
+  renderTodoList();
+});
+
+$('.js-undo').addEventListener('click', () => {
+  if (!deletedTask) return;
+  todoList.push(deletedTask);
+  saveTask(deletedTask);
+  deletedTask = null;
+  renderTodoList();
+  showToast('Task restored');
+});
+
+// ===== Calendar buttons =====
+$('.js-cal-grid').addEventListener('click', (event) => {
+  const day = event.target.closest('[data-date]');
+  if (!day) return;
+  selectedDate = day.dataset.date;
+  if (!editingId) dateInput.value = selectedDate;
+  renderTodoList();
+});
+
+function moveMonth(step) {
+  calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + step, 1);
+  renderCalendar();
+}
+$('.js-cal-prev').addEventListener('click', () => moveMonth(-1));
+$('.js-cal-next').addEventListener('click', () => moveMonth(1));
+$('.js-cal-today').addEventListener('click', () => {
+  calMonth = new Date();
+  selectedDate = dateKey(new Date());
+  if (!editingId) dateInput.value = selectedDate;
+  renderTodoList();
+});
+
+// Keep "time left" current, without stealing keyboard focus from the list
+setInterval(() => {
+  if (currentUser && !$('.main-content').contains(document.activeElement)) renderTodoList();
+}, 30000);
+
+// Pick up changes made on another device when you come back to the app
+document.addEventListener('visibilitychange', () => {
+  if (currentUser && !document.hidden) loadTodos();
+});
+
+resetForm();
 
 // ===== Theme switch =====
 const themeButton = document.querySelector('.js-theme-button');
@@ -202,181 +368,183 @@ document.querySelectorAll('.js-filter-button')
   });
 });
 
-/* ===== Accounts ===== */
+/* ===== Accounts (Supabase) ===== */
+const authUsername = $('.js-auth-username');
+const authEmail = $('.js-auth-email');
+const authPassword = $('.js-auth-password');
+const authConfirm = $('.js-auth-confirm');
+const authError = $('.js-auth-error');
+const authSubmit = $('.js-auth-submit');
+const rememberBox = $('.js-remember');
+let authMode = 'login';
 
-const authOverlay = document.querySelector('.js-auth-overlay');
-const authTitle = document.querySelector('.js-auth-title');
-const authUsername = document.querySelector('.js-auth-username');
-const authPassword = document.querySelector('.js-auth-password');
-const authConfirm = document.querySelector('.js-auth-confirm');
-const authError = document.querySelector('.js-auth-error');
-const authSubmit = document.querySelector('.js-auth-submit');
-const authSwitch = document.querySelector('.js-auth-switch');
-const rememberBox = document.querySelector('.js-remember');
-const userNameLabel = document.querySelector('.js-user-name');
+// "Remember me" off: the session ends when the tab closes
+const sessionStore = {
+  getItem: (key) => sessionStorage.getItem(key) ?? localStorage.getItem(key),
+  setItem: (key, value) => (localStorage.getItem('remember') === 'no' ? sessionStorage : localStorage).setItem(key, value),
+  removeItem: (key) => { sessionStorage.removeItem(key); localStorage.removeItem(key); }
+};
 
-let isSignUpMode = false;
-
-function getUsers() {
-  return JSON.parse(localStorage.getItem('users')) || {};
+// A mistake in config.js must not stop the buttons from working
+let db = null;
+let setupError = '';
+try {
+  if (!window.supabase) throw new Error('The Supabase library did not load. Check your internet or ad blocker.');
+  if (typeof SUPABASE_URL === 'undefined' || typeof SUPABASE_KEY === 'undefined') {
+    throw new Error('scrips/config.js is missing or has a typo. Check the quotes.');
+  }
+  if (SUPABASE_URL.includes('YOUR-') || SUPABASE_KEY.includes('YOUR-')) {
+    throw new Error('Put your Project URL and publishable key in scrips/config.js');
+  }
+  if (!SUPABASE_URL.trim().startsWith('https://')) {
+    throw new Error('In config.js the URL must start with https://');
+  }
+  db = window.supabase.createClient(new URL(SUPABASE_URL.trim()).origin, SUPABASE_KEY.trim(), { auth: { storage: sessionStore } });
+} catch (error) {
+  setupError = error.message;
 }
 
-function bufferToHex(buffer) {
-  return Array.from(new Uint8Array(buffer))
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('');
+function setAuthMode(mode, message = '') {
+  authMode = mode;
+  const titles = { login: 'Log in', signup: 'Create account', forgot: 'Reset password', reset: 'Choose a new password' };
+  const buttons = { login: 'Log in', signup: 'Create account', forgot: 'Send reset link', reset: 'Save password' };
+  $('.js-auth-title').textContent = titles[mode];
+  authSubmit.textContent = buttons[mode];
+  $('.js-auth-switch').textContent = mode === 'login' ? 'No account? Create one' : 'Back to log in';
+  $('.js-auth-forgot').hidden = mode !== 'login';
+  $('.js-auth-switch').hidden = mode === 'reset';
+  authUsername.hidden = !(mode === 'login' || mode === 'signup');
+  authEmail.hidden = !(mode === 'signup' || mode === 'forgot');
+  authPassword.hidden = mode === 'forgot';
+  authConfirm.hidden = !(mode === 'signup' || mode === 'reset');
+  $('.remember-label').hidden = mode !== 'login';
+  authPassword.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  authError.textContent = message;
 }
 
-// Turns a password into a salted hash (PBKDF2). Same password + same salt = same hash.
-async function hashPassword(password, saltHex) {
-  const salt = saltHex
-    ? Uint8Array.from(saltHex.match(/.{2}/g).map((h) => parseInt(h, 16)))
-    : crypto.getRandomValues(new Uint8Array(16));
+// Returns a message to show, or nothing on success
+async function submitAuth() {
+  const email = authEmail.value.trim();
+  const password = authPassword.value;
+  const username = authUsername.value.trim().toLowerCase();
+  const redirect = location.origin + location.pathname;
 
-  const key = await crypto.subtle.importKey(
-    'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
-  );
+  if (authMode === 'login' && !username) return 'Enter your username.';
+  if ((authMode === 'signup' || authMode === 'forgot') && !email.includes('@')) return 'Enter your email.';
+  if (authMode !== 'forgot' && password.length < 6) return 'Password must be at least 6 characters.';
+  if ((authMode === 'signup' || authMode === 'reset') && password !== authConfirm.value) return 'Passwords do not match.';
 
-  const bits = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
-    key, 256
-  );
-
-  return { salt: bufferToHex(salt), hash: bufferToHex(bits) };
-}
-
-async function signUp(username, password) {
-  const users = getUsers();
-
-  if (users[username]) {
-    return 'That username is already taken.';
+  if (authMode === 'login') {
+    localStorage.setItem('remember', rememberBox.checked ? 'yes' : 'no');
+    // the database returns the email only if username and password match
+    const found = await db.rpc('login_email', { wanted: username, pass: password });
+    if (found.error) return found.error.message;
+    if (!found.data) return 'Wrong username or password.';
+    const { error } = await db.auth.signInWithPassword({ email: found.data, password });
+    return error?.message;
   }
 
-  const { salt, hash } = await hashPassword(password);
-  users[username] = { salt, hash };
-  localStorage.setItem('users', JSON.stringify(users));
-  return null; // null means success
-}
-
-async function logIn(username, password) {
-  const user = getUsers()[username];
-
-  if (!user) {
-    return 'Wrong username or password.';
+  if (authMode === 'signup') {
+    if (!/^[a-z0-9_]{3,20}$/.test(username)) return 'Username: 3 to 20 letters, numbers or _';
+    const check = await db.rpc('username_available', { wanted: username });
+    if (check.error) return check.error.message;
+    if (!check.data) return 'That username is already taken.';
+    const { data, error } = await db.auth.signUp({ email, password, options: { data: { username }, emailRedirectTo: redirect } });
+    if (error) return error.message;
+    if (data.session) return;
+    setAuthMode('login');
+    return 'Account created. Check your email and click the link, then log in.';
   }
 
-  const { hash } = await hashPassword(password, user.salt);
-
-  if (hash !== user.hash) {
-    return 'Wrong username or password.';
+  if (authMode === 'forgot') {
+    const { error } = await db.auth.resetPasswordForEmail(email, { redirectTo: redirect });
+    return error ? error.message : 'If that email has an account, a reset link is on its way.';
   }
 
-  return null;
-}
-
-/* ===== Session ===== */
-
-function showApp(username) {
-  currentUser = username;
-  todoList = JSON.parse(localStorage.getItem('todoList:' + username)) || [];
-  userNameLabel.textContent = username;
-  authOverlay.hidden = true;
-  renderTodoList();
-}
-
-function startSession(username, remember) {
-  localStorage.removeItem('currentUser');
-  sessionStorage.removeItem('currentUser');
-
-  // Remember me → survives closing the browser. Otherwise → ends with the tab.
-  (remember ? localStorage : sessionStorage).setItem('currentUser', username);
-
-  showApp(username);
-}
-
-function logOut() {
-  closeSettings();            // new line
-  localStorage.removeItem('currentUser');
-  sessionStorage.removeItem('currentUser');
-  currentUser = null;
-  todoList = [];
-  authPassword.value = '';
-  authConfirm.value = '';
-  authError.textContent = '';
-  authOverlay.hidden = false;
-}
-
-/* ===== Panel behaviour ===== */
-
-function setAuthMode(signUp) {
-  isSignUpMode = signUp;
-  authTitle.textContent = signUp ? 'Create account' : 'Log in';
-  authSubmit.textContent = signUp ? 'Create account' : 'Log in';
-  authSwitch.textContent = signUp ? 'Already have an account? Log in' : 'No account? Create one';
-  authConfirm.hidden = !signUp;
-  authPassword.autocomplete = signUp ? 'new-password' : 'current-password';
-  authError.textContent = '';
+  const { error } = await db.auth.updateUser({ password });
+  if (error) return error.message;
+  setAuthMode('login');
+  const { data } = await db.auth.getSession();
+  if (data.session) await startUser(data.session.user);
 }
 
 async function handleAuthSubmit() {
-  const username = authUsername.value.trim().toLowerCase();
-  const password = authPassword.value;
-
-  if (username.length < 3) {
-    authError.textContent = 'Username must be at least 3 characters.';
+  if (!db) {
+    authError.textContent = setupError;
     return;
   }
-
-  if (password.length < 6) {
-    authError.textContent = 'Password must be at least 6 characters.';
-    return;
+  authSubmit.disabled = true;
+  try {
+    authError.textContent = (await submitAuth()) || '';
+  } catch {
+    authError.textContent = 'Could not connect. Try again.';
   }
+  authSubmit.disabled = false;
+}
 
-  if (!window.crypto || !crypto.subtle) {
-    authError.textContent = 'Needs https or localhost (try VS Code Live Server).';
-    return;
-  }
+/* ===== Session ===== */
+async function startUser(user) {
+  if (currentUser === user.id || authMode === 'reset') return;
+  currentUser = user.id;
+  todoList = [];
+  const username = user.user_metadata.username || user.email;
+  $('.js-user-name').textContent = username;
+  $('.js-auth-overlay').hidden = true;
+  authPassword.value = authConfirm.value = '';
+  resetForm();
+  renderTodoList();
+  await loadTodos();
+  importOldTasks(username);
+}
 
-  let error;
+// Moves tasks saved by the old browser-only account with the same username
+function importOldTasks(username) {
+  const key = 'todoList:' + username;
+  const old = readJSON(key, []);
+  if (!old.length || todoList.length) return;
+  todoList = old.map((t) => ({ ...t, id: t.id || newId() }));
+  const rows = todoList.map(toRow);
+  write(async () => {
+    const result = await db.from('tasks').upsert(rows);
+    if (!result.error) localStorage.removeItem(key);
+    return result;
+  });
+  renderTodoList();
+}
 
-  if (isSignUpMode) {
-    if (password !== authConfirm.value) {
-      authError.textContent = 'Passwords do not match.';
-      return;
-    }
-    error = await signUp(username, password);
-  } else {
-    error = await logIn(username, password);
-  }
-
-  if (error) {
-    authError.textContent = error;
-    return;
-  }
-
-  startSession(username, rememberBox.checked);
+function showLogin() {
+  closeSettings();
+  currentUser = null;
+  todoList = [];
+  deletedTask = null;
+  $('.js-toast').hidden = true;
+  resetForm();
+  setAuthMode('login');
+  $('.js-auth-overlay').hidden = false;
 }
 
 authSubmit.addEventListener('click', handleAuthSubmit);
-authSwitch.addEventListener('click', () => setAuthMode(!isSignUpMode));
-document.querySelector('.js-logout-button').addEventListener('click', logOut);
-
-[authUsername, authPassword, authConfirm].forEach((input) => {
+$('.js-auth-switch').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
+$('.js-auth-forgot').addEventListener('click', () => setAuthMode('forgot'));
+$('.js-logout-button').addEventListener('click', () => db.auth.signOut({ scope: 'local' }));
+[authUsername, authEmail, authPassword, authConfirm].forEach((input) => {
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      handleAuthSubmit();
-    }
+    if (event.key === 'Enter' && !authSubmit.disabled) handleAuthSubmit();
   });
 });
 
-/* ===== On page load: auto-login if remembered ===== */
-
-const savedUser =
-  localStorage.getItem('currentUser') || sessionStorage.getItem('currentUser');
-
-if (savedUser && getUsers()[savedUser]) {
-  showApp(savedUser);
-}
+setAuthMode('login', setupError);
+db?.auth.onAuthStateChange((event, session) => {
+  if (event === 'PASSWORD_RECOVERY') {
+    setAuthMode('reset');
+    $('.js-auth-overlay').hidden = false;
+  } else if (event === 'SIGNED_OUT') {
+    showLogin();
+  } else if (session) {
+    // run after this callback finishes, as Supabase recommends
+    setTimeout(() => startUser(session.user), 0);
+  }
+});
 
 
 /* ===== Settings panel ===== */
@@ -425,3 +593,5 @@ document.addEventListener('keydown', (event) => {
     closeSettings();
   }
 });
+
+window.appReady = true; // the HTML checks this

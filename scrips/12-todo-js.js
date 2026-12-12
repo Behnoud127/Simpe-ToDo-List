@@ -35,7 +35,7 @@ let writeQueue = Promise.resolve(); // saves run one at a time, in order
 function write(request) {
   writeQueue = writeQueue.then(async () => {
     const { error } = await request();
-    if (error) showToast('Not saved. Check your connection and try again.');
+    if (error) showToast('Not saved: ' + error.message);
   });
 }
 
@@ -54,7 +54,7 @@ async function loadTodos() {
   const { data, error } = await db.from('tasks').select('*');
   if (user !== currentUser) return;
   if (error) {
-    showToast('Could not load your tasks. Reload to try again.');
+    showToast('Could not load your tasks: ' + error.message);
     return;
   }
   todoList = data.map(fromRow);
@@ -595,3 +595,35 @@ document.addEventListener('keydown', (event) => {
 });
 
 window.appReady = true; // the HTML checks this
+
+/* ===== Show / hide password ===== */
+const eyeIcon = (paths) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${paths}</svg>`;
+const eyeOpen = eyeIcon('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>');
+const eyeClosed = eyeIcon('<path d="M3 9c2 4 5 6 9 6s7-2 9-6M12 15v3M7 14l-2 3M17 14l2 3"/>');
+
+const passwordToggles = [authPassword, authConfirm].map((input) => {
+  const wrap = document.createElement('div');
+  wrap.className = 'password-wrap';
+  input.before(wrap);
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'eye-button';
+  wrap.append(input, button);
+
+  const show = (visible) => {
+    input.type = visible ? 'text' : 'password';
+    button.innerHTML = visible ? eyeOpen : eyeClosed;
+    button.setAttribute('aria-label', visible ? 'Hide password' : 'Show password');
+  };
+  button.addEventListener('click', () => show(input.type === 'password'));
+  show(false);
+  return show;
+});
+
+// Hide passwords again after submitting or switching screens
+[authSubmit, $('.js-auth-switch'), $('.js-auth-forgot'), $('.js-logout-button')]
+  .forEach((button) => button.addEventListener('click', () => passwordToggles.forEach((show) => show(false))));
+[authPassword, authConfirm].forEach((input) => input.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') passwordToggles.forEach((show) => show(false));
+}));

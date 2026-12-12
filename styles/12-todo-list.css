@@ -600,3 +600,13 @@ body.night-theme { color-scheme: dark; }
 .auth-submit:disabled { opacity: .6; }
 .calendar .cal-day { min-height: 92px; }
 @media (max-width: 700px) { .calendar .cal-day { min-height: 52px; } }
+
+/* Eye button inside the password boxes */
+.password-wrap { position: relative; display: flex; flex-direction: column; }
+.password-wrap:has(> input[hidden]) { display: none; }
+.password-wrap .auth-input { padding-right: 46px; }
+.eye-button {
+  position: absolute; top: 0; bottom: 0; right: 0; width: 44px;
+  display: grid; place-items: center; padding: 0;
+  border: none; background: transparent; color: var(--text-color); cursor: pointer;
+}

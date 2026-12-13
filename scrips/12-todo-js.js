@@ -12,6 +12,11 @@ const $ = (selector) => document.querySelector(selector);
 const nameInput = $('.js-input');
 const dateInput = $('.js-due-date-input');
 const timeInput = $('.js-due-time-input');
+const priorityInput = $('.js-priority');
+const categoryInput = $('.js-category');
+const categoryFilter = $('.js-category-filter');
+const repeatInput = $('.js-repeat');
+const PRIORITY_NAMES = ['', 'Low', 'Medium', 'High']; // 0 = none
 
 // Reads saved JSON without crashing if it is missing or damaged
 function readJSON(key, fallback) {
@@ -27,8 +32,8 @@ function newId() {
 }
 
 // ===== Database =====
-const toRow = (t) => ({ id: t.id, user_id: currentUser, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done });
-const fromRow = (r) => ({ id: r.id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done });
+const toRow = (t) => ({ id: t.id, user_id: currentUser, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done, priority: Number(t.priority) || 0, category: t.category || '', repeat_every: t.repeatEvery || '' });
+const fromRow = (r) => ({ id: r.id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done, priority: r.priority || 0, category: r.category || '', repeatEvery: r.repeat_every || '' });
 
 let writeQueue = Promise.resolve(); // saves run one at a time, in order
 
@@ -96,7 +101,7 @@ function renderTodoList() {
   const today = dateKey(new Date());
   const isCalendar = currentFilter === 'calendar';
 
-  const shown = todoList.filter((t) => {
+  let shown = todoList.filter((t) => {
     if (isCalendar) return t.dueDate === selectedDate;
     if (currentFilter === 'completed') return t.done;
     if (t.done) return false;
@@ -104,6 +109,7 @@ function renderTodoList() {
     if (currentFilter === 'upcoming') return t.dueDate > today;
     return true;
   });
+  if (!isCalendar && categoryFilter.value) shown = shown.filter((t) => t.category === categoryFilter.value);
   shown.sort((a, b) => a.done - b.done || dueMoment(a) - dueMoment(b));
 
   $('.js-todo-list').innerHTML = shown.map((t) => {
@@ -116,6 +122,9 @@ function renderTodoList() {
       </label>
       <div class="task-meta">
         <span>${formatDay(t.dueDate)}${t.dueTime ? ', ' + escapeHTML(t.dueTime) : ''}</span>
+        ${t.repeatEvery ? `<span class="tag">↻ ${escapeHTML(t.repeatEvery)}</span>` : ''}
+        ${t.category ? `<span class="tag">${escapeHTML(t.category)}</span>` : ''}
+        ${t.priority ? `<span class="priority p${t.priority}">${PRIORITY_NAMES[t.priority]} priority</span>` : ''}
         <span class="badge">${t.done ? 'Done' : timeLeft(t)}</span>
       </div>
       <div class="task-actions">
@@ -126,6 +135,7 @@ function renderTodoList() {
   }).join('') || `<p class="empty-message">${isCalendar ? 'No tasks on this day.' : 'No tasks here. Add one above.'}</p>`;
 
   $('.js-calendar').hidden = !isCalendar;
+  categoryFilter.hidden = isCalendar;
   $('.summary').hidden = isCalendar;
   $('.task-form').hidden = isCalendar;
   $('.js-list-title').textContent = isCalendar ? formatDay(selectedDate) : $('.js-filter-button.active').textContent;
@@ -162,14 +172,16 @@ function renderCalendar() {
   for (let day = 1; day <= days; day++) {
     const key = dateKey(new Date(year, month, day));
     const tasks = todoList.filter((t) => t.dueDate === key).sort((a, b) => dueMoment(a) - dueMoment(b));
-    const classes = ['cal-day', key === dateKey(new Date()) && 'is-today', key === selectedDate && 'is-selected'].filter(Boolean).join(' ');
-    const chips = tasks.slice(0, 2)
-      .map((t) => `<span class="chip ${t.done ? 'chip-done' : ''}">${escapeHTML((t.dueTime ? t.dueTime + ' ' : '') + t.name)}</span>`)
+    const top = Math.max(0, ...tasks.filter((t) => !t.done).map((t) => t.priority || 0));
+    const classes = ['cal-day', top && `top-${top}`, key === dateKey(new Date()) && 'is-today', key === selectedDate && 'is-selected'].filter(Boolean).join(' ');
+    const chips = [...tasks].sort((a, b) => a.done - b.done || (b.priority || 0) - (a.priority || 0)).slice(0, 2)
+      .map((t) => `<span class="chip p${t.priority || 0} ${t.done ? 'chip-done' : ''}">${escapeHTML((t.dueTime ? t.dueTime + ' ' : '') + t.name)}</span>`)
       .join('');
     const more = tasks.length > 2 ? `<small>+${tasks.length - 2} more</small>` : '';
     const count = tasks.length ? `<i>${tasks.length}</i>` : '';
-    html += `<button class="${classes}" data-date="${key}" aria-label="${formatDay(key)}, ${tasks.length} tasks">${day}${count}${chips}${more}</button>`;
+    html += `<button class="${classes}" data-date="${key}" aria-label="${formatDay(key)}, ${tasks.length} tasks${top ? ', highest priority ' + PRIORITY_NAMES[top] : ''}">${day}${count}${chips}${more}</button>`;
   }
+  html += `<div class="legend">${[1, 2, 3].map((p) => `<span class="priority p${p}">${PRIORITY_NAMES[p]}</span>`).join('')}</div>`;
   $('.js-cal-grid').innerHTML = html;
 }
 
@@ -186,10 +198,15 @@ function resetForm() {
   editingId = null;
   nameInput.value = '';
   timeInput.value = '';
+  priorityInput.value = '0';
+  categoryInput.value = '';
+  repeatInput.value = '';
+  setOptionsOpen(false);
   dateInput.value = currentFilter === 'calendar' ? selectedDate : dateKey(new Date());
   $('.js-add-button').textContent = 'Add task';
   $('.js-cancel-edit').hidden = true;
   $('.js-form-error').textContent = '';
+  markChanges();
 }
 
 function addTodo() {
@@ -199,7 +216,7 @@ function addTodo() {
     return;
   }
 
-  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value };
+  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value, priority: Number(priorityInput.value), category: categoryInput.value, repeatEvery: repeatInput.value };
   const existing = todoList.find((t) => t.id === editingId);
   const task = existing || { id: newId(), done: false };
   Object.assign(task, details);
@@ -210,6 +227,7 @@ function addTodo() {
     calMonth = new Date(selectedDate + 'T12:00');
   }
   saveTask(task);
+  if (categoryFilter.value && categoryFilter.value !== task.category) categoryFilter.value = '';
   resetForm();
   renderTodoList();
   showToast(existing ? 'Task saved' : 'Task added');
@@ -239,6 +257,11 @@ $('.js-todo-list').addEventListener('click', (event) => {
     nameInput.value = task.name;
     dateInput.value = task.dueDate;
     timeInput.value = task.dueTime;
+    priorityInput.value = task.priority || 0;
+    categoryInput.value = task.category || '';
+    repeatInput.value = task.repeatEvery || '';
+    markChanges();
+    setOptionsOpen(true);
     $('.js-add-button').textContent = 'Save task';
     $('.js-cancel-edit').hidden = false;
     nameInput.focus();
@@ -248,6 +271,7 @@ $('.js-todo-list').addEventListener('click', (event) => {
   if (action === 'toggle') {
     task.done = !task.done;
     saveTask(task);
+    if (task.done && task.repeatEvery) addNextRepeat(task);
   }
   if (action === 'delete') {
     deletedTask = task;
@@ -267,6 +291,36 @@ $('.js-undo').addEventListener('click', () => {
   renderTodoList();
   showToast('Task restored');
 });
+
+// ===== Repeating tasks =====
+// The first date after this one that is not already in the past
+function nextRepeatDate(key, every) {
+  const [y, m, d] = key.split('-').map(Number);
+  const today = dateKey(new Date());
+  let step = 0;
+  let next;
+  do {
+    step++;
+    if (every === 'Monthly') {
+      const lastDay = new Date(y, m - 1 + step + 1, 0).getDate();
+      next = dateKey(new Date(y, m - 1 + step, Math.min(d, lastDay)));
+    } else {
+      next = dateKey(new Date(y, m - 1, d + step * (every === 'Weekly' ? 7 : 1)));
+    }
+  } while (next < today);
+  return next;
+}
+
+// Ticking a repeating task creates the next one (only once)
+function addNextRepeat(task) {
+  const [series, count = 0] = task.id.split('_');
+  const id = `${series}_${Number(count) + 1}`;
+  if (todoList.some((t) => t.id === id)) return;
+  const next = { ...task, id, done: false, dueDate: nextRepeatDate(task.dueDate, task.repeatEvery) };
+  todoList.push(next);
+  saveTask(next);
+  showToast('Next one added for ' + formatDay(next.dueDate));
+}
 
 // ===== Calendar buttons =====
 $('.js-cal-grid').addEventListener('click', (event) => {
@@ -627,3 +681,42 @@ const passwordToggles = [authPassword, authConfirm].map((input) => {
 [authPassword, authConfirm].forEach((input) => input.addEventListener('keydown', (event) => {
   if (event.key === 'Enter') passwordToggles.forEach((show) => show(false));
 }));
+
+/* ===== Phone options panel ===== */
+function setOptionsOpen(open) {
+  $('.js-options').classList.toggle('open', open);
+  $('.js-options-button').setAttribute('aria-expanded', String(open));
+}
+
+// Puts a dot on the options button when something differs from the default
+function markChanges() {
+  const changed = dateInput.value !== dateKey(new Date()) || timeInput.value ||
+    priorityInput.value !== '0' || categoryInput.value || repeatInput.value;
+  $('.js-options-button').classList.toggle('has-changes', !!changed);
+}
+
+$('.js-options-button').addEventListener('click', () => setOptionsOpen(!$('.js-options').classList.contains('open')));
+$('.js-options-done').addEventListener('click', () => setOptionsOpen(false));
+$('.js-backdrop').addEventListener('click', () => setOptionsOpen(false));
+$('.js-options').addEventListener('input', markChanges);
+$('.js-options').addEventListener('change', markChanges);
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') setOptionsOpen(false); });
+document.querySelectorAll('.js-filter-button')
+  .forEach((button) => button.addEventListener('click', () => setOptionsOpen(false)));
+categoryFilter.addEventListener('change', renderTodoList);
+
+/* ===== Install on phone ===== */
+let installPrompt = null;
+const installButton = $('.js-install-button');
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  installButton.hidden = false;
+});
+installButton.addEventListener('click', async () => {
+  if (!installPrompt) return;
+  await installPrompt.prompt();
+  installPrompt = null;
+  installButton.hidden = true;
+});
+window.addEventListener('appinstalled', () => { installButton.hidden = true; });

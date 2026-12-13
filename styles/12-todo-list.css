@@ -610,3 +610,48 @@ body.night-theme { color-scheme: dark; }
   display: grid; place-items: center; padding: 0;
   border: none; background: transparent; color: var(--text-color); cursor: pointer;
 }
+
+/* Priority colors: 1 low, 2 medium, 3 high */
+.priority { padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: bold; color: #fff; }
+.priority.p1, .chip.p1, .cal-day.top-1 i { background: #1d6fb8; }
+.priority.p2, .chip.p2, .cal-day.top-2 i { background: #9a5b00; }
+.priority.p3, .chip.p3 { background: #c4162f; }
+.cal-day.top-3, .cal-day.top-3.is-selected { background: #c4162f; color: #fff; }
+.cal-day.top-3 .chip.p3, .cal-day.top-3 i { background: #6d0717; }
+.cal-day.is-selected { box-shadow: 0 0 0 2px #fff inset; }
+.legend { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+/* Task options: inline on PC, bottom panel on phones */
+.task-options { display: contents; }
+.option { flex: 1 1 130px; display: flex; min-width: 0; }
+.option > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.option .due-date-input { width: 100%; }
+.options-button, .sheet-head, .sheet-backdrop { display: none; }
+.list-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.list-head h2 { margin: 0; }
+.tag { padding: 0 8px; border: 1px solid #6b7b85; border-radius: 10px; font-size: 12px; }
+
+@media (max-width: 700px) {
+  .task-form { padding: 10px; }
+  .task-form .name-input { flex: 1 1 0; }
+  .task-form > button { flex: 0 0 44px; min-height: 44px; padding: 0; }
+  .task-form > .add-todo-button, .task-form > .js-cancel-edit { font-size: 0; }
+  .add-todo-button::after { content: '+'; font-size: 26px; }
+  .js-cancel-edit::after { content: '✕'; font-size: 18px; }
+  .options-button { display: block; position: relative; font-size: 20px; }
+  .options-button.has-changes::after {
+    content: ''; position: absolute; top: 5px; right: 5px; width: 9px; height: 9px;
+    border-radius: 50%; background: var(--accent-color);
+  }
+  .task-options {
+    display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 8;
+    max-height: 80vh; overflow-y: auto; padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    border-radius: 16px 16px 0 0; background: var(--surface-color); color: #fff;
+  }
+  .task-options.open { display: grid; gap: 10px; }
+  .sheet-backdrop:has(+ .task-options.open) { display: block; position: fixed; inset: 0; z-index: 7; background: rgba(0,0,0,.55); }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; }
+  .option { flex: none; align-items: center; gap: 12px; }
+  .option > span { position: static; width: 76px; height: auto; clip-path: none; }
+  .option .due-date-input { flex: 1; }
+}

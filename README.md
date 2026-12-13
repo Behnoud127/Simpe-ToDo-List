@@ -10,3 +10,6 @@ Login Page Is Now Added And Your To Dos Will Be Memorized (12/2/2026)
 
 
 Today Ive Tried To Make Accounts Real With Emails Connected To Them And A New Feature Of Having A Calendar (12/12/2026)
+
+
+Today We Got A Decent Pannel For Mobile Users Letting Them Enjoy The Set Better Also A Web App Is Now Available To Download (PWA) (12/13/2026)

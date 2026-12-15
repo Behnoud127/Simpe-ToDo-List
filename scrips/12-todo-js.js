@@ -641,8 +641,9 @@ document.addEventListener('click', (event) => {
     return;
   }
 
-  const clickedInsidePanel = settingsPanel.contains(event.target);
-  const clickedGear = settingsButton.contains(event.target);
+  const path = event.composedPath(); // still lists the clicked element even if it was swapped out
+  const clickedInsidePanel = path.includes(settingsPanel);
+  const clickedGear = path.includes(settingsButton);
 
   if (!clickedInsidePanel && !clickedGear) {
     closeSettings();
@@ -663,7 +664,7 @@ const eyeIcon = (paths) => `<svg viewBox="0 0 24 24" width="20" height="20" fill
 const eyeOpen = eyeIcon('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>');
 const eyeClosed = eyeIcon('<path d="M3 9c2 4 5 6 9 6s7-2 9-6M12 15v3M7 14l-2 3M17 14l2 3"/>');
 
-const passwordToggles = [authPassword, authConfirm, $('.js-pw-current'), $('.js-pw-new'), $('.js-delete-password')].map((input) => {
+const passwordToggles = [authPassword, authConfirm, $('.js-email-pw'), $('.js-pw-current'), $('.js-pw-new'), $('.js-delete-password')].map((input) => {
   const wrap = document.createElement('div');
   wrap.className = 'password-wrap';
   input.before(wrap);
@@ -732,21 +733,29 @@ installButton.addEventListener('click', async () => {
 
 /* ===== Settings options ===== */
 function resetSettingsForms() {
-  $('.js-password-form').hidden = $('.js-delete-form').hidden = true;
-  ['.js-pw-current', '.js-pw-new', '.js-delete-password'].forEach((s) => { $(s).value = ''; });
+  document.querySelectorAll('.set-form').forEach((form) => { form.hidden = true; });
+  document.querySelectorAll('.settings-panel input').forEach((input) => { input.value = ''; });
+  passwordToggles.forEach((show) => show(false));
   $('.js-settings-message').textContent = '';
   $('.js-clear-done').textContent = 'Clear completed tasks';
 }
 
+function applyDensity() {
+  document.body.dataset.density = prefs.density === 'compact' ? 'compact' : 'comfortable';
+  $('.js-density').value = document.body.dataset.density;
+}
+
 function showPrefs() {
+  applyDensity();
   $('.js-def-priority').value = prefs.priority || '0';
   $('.js-def-category').value = prefs.category || '';
   $('.js-week-start').value = prefs.weekStart ?? '1';
 }
 
-[['.js-def-priority', 'priority'], ['.js-def-category', 'category'], ['.js-week-start', 'weekStart']].forEach(([selector, key]) => {
+[['.js-density', 'density'], ['.js-def-priority', 'priority'], ['.js-def-category', 'category'], ['.js-week-start', 'weekStart']].forEach(([selector, key]) => {
   $(selector).addEventListener('change', async (event) => {
     prefs[key] = event.target.value;
+    applyDensity();
     if (!editingId && !nameInput.value) resetFormKeepPanel();
     renderTodoList();
     const { error } = await db.auth.updateUser({ data: { prefs } });
@@ -802,4 +811,52 @@ $('.js-delete-forever').addEventListener('click', async () => {
   if (error) { message.textContent = error.message; return; }
   await db.auth.signOut({ scope: 'local' });
   showToast('Account deleted');
+});
+
+/* ===== Username, email and export ===== */
+$('.js-username-toggle').addEventListener('click', () => { $('.js-username-form').hidden = !$('.js-username-form').hidden; });
+$('.js-email-toggle').addEventListener('click', () => { $('.js-email-form').hidden = !$('.js-email-form').hidden; });
+
+$('.js-username-save').addEventListener('click', async () => {
+  const message = $('.js-settings-message');
+  const name = $('.js-username-new').value.trim().toLowerCase();
+  if (!/^[a-z0-9_]{3,20}$/.test(name)) { message.textContent = 'Username: 3 to 20 letters, numbers or _'; return; }
+  const { error } = await db.rpc('change_username', { new_name: name });
+  if (error) { message.textContent = error.code === '23505' ? 'That username is already taken.' : error.message; return; }
+  $('.js-user-name').textContent = name;
+  db.auth.refreshSession();
+  resetSettingsForms();
+  showToast('Username changed to ' + name);
+});
+
+$('.js-email-save').addEventListener('click', async () => {
+  const message = $('.js-settings-message');
+  const email = $('.js-email-new').value.trim();
+  if (!email.includes('@')) { message.textContent = 'Enter the new email.'; return; }
+  if (!(await confirmPassword($('.js-email-pw').value))) { message.textContent = 'Current password is wrong.'; return; }
+  const { error } = await db.auth.updateUser({ email }, { emailRedirectTo: location.origin + location.pathname });
+  if (error) { message.textContent = error.message; return; }
+  resetSettingsForms();
+  showToast('Check your inbox and click the link to confirm');
+});
+
+// A spreadsheet file (CSV) that opens in Excel or Google Sheets
+function csvCell(value) {
+  let text = String(value ?? '');
+  if (/^[=+\-@]/.test(text)) text = "'" + text; // stops spreadsheet formulas from running
+  return '"' + text.replace(/"/g, '""') + '"';
+}
+
+$('.js-export-button').addEventListener('click', () => {
+  if (!todoList.length) { showToast('No tasks to export yet'); return; }
+  const rows = [['Task', 'Due date', 'Due time', 'Priority', 'Category', 'Repeats', 'Done']]
+    .concat([...todoList].sort((a, b) => dueMoment(a) - dueMoment(b)).map((t) =>
+      [t.name, t.dueDate, t.dueTime, PRIORITY_NAMES[t.priority] || '', t.category, t.repeatEvery, t.done ? 'Yes' : 'No']));
+  const csv = '\uFEFF' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  link.download = `my-tasks-${dateKey(new Date())}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  showToast(`Exported ${todoList.length} tasks`);
 });

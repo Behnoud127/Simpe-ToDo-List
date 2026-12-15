@@ -1,5 +1,6 @@
 // ===== Data =====
-let todoList = [];            // loaded per user after login
+let todoList = [];
+let prefs = {};                // task defaults, saved with the account            // loaded per user after login
 let currentFilter = 'all';
 let currentUser = null;
 let editingId = null;         // id of the task being edited
@@ -161,12 +162,13 @@ function renderSummary() {
 function renderCalendar() {
   const year = calMonth.getFullYear();
   const month = calMonth.getMonth();
-  const offset = (new Date(year, month, 1).getDay() + 6) % 7; // week starts Monday
+  const weekStart = Number(prefs.weekStart ?? 1);
+  const offset = (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
   const days = new Date(year, month + 1, 0).getDate();
 
   $('.js-cal-title').textContent = calMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
 
-  let html = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<b>${d}</b>`).join('');
+  let html = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((_, i, all) => `<b>${all[(i + weekStart) % 7]}</b>`).join('');
   html += '<span></span>'.repeat(offset);
 
   for (let day = 1; day <= days; day++) {
@@ -198,8 +200,8 @@ function resetForm() {
   editingId = null;
   nameInput.value = '';
   timeInput.value = '';
-  priorityInput.value = '0';
-  categoryInput.value = '';
+  priorityInput.value = prefs.priority || '0';
+  categoryInput.value = prefs.category || '';
   repeatInput.value = '';
   setOptionsOpen(false);
   dateInput.value = currentFilter === 'calendar' ? selectedDate : dateKey(new Date());
@@ -356,28 +358,27 @@ document.addEventListener('visibilitychange', () => {
 
 resetForm();
 
-// ===== Theme switch =====
+// ===== Theme: a color plus dark or light =====
 const themeButton = document.querySelector('.js-theme-button');
 const themeIcon = document.querySelector('.js-theme-icon');
+const oldDay = localStorage.getItem('theme') === 'day-theme'; // keeps your earlier choice
 
-// [10] New helper, put it above the click handler
-function applyTheme(theme) {
-  const isDay = theme === 'day-theme';
-  document.body.classList.remove('night-theme', 'day-theme');
-  document.body.classList.add(theme);
-  themeIcon.textContent = isDay ? '☾' : '☼';
-  themeButton.setAttribute('aria-label', isDay ? 'Switch to night theme' : 'Switch to day theme');
+function applyTheme(color, mode) {
+  Object.assign(document.body.dataset, { color, mode });
+  themeIcon.textContent = mode === 'light' ? '☾' : '☼';
+  themeButton.setAttribute('aria-label', mode === 'light' ? 'Switch to dark mode' : 'Switch to light mode');
+  $('.js-color').value = color;
+  $('.js-mode').value = mode;
+  localStorage.setItem('color', color);
+  localStorage.setItem('mode', mode);
 }
 
-// [10] Load saved theme on page start
-applyTheme(localStorage.getItem('theme') || 'night-theme');
-
-// [10] Your click handler becomes this (replaces the old one)
-themeButton.addEventListener('click', () => {
-  const newTheme = document.body.classList.contains('night-theme') ? 'day-theme' : 'night-theme';
-  applyTheme(newTheme);
-  localStorage.setItem('theme', newTheme);
-});
+applyTheme(localStorage.getItem('color') || (oldDay ? 'coral' : 'purple'),
+  localStorage.getItem('mode') || (oldDay ? 'light' : 'dark'));
+themeButton.addEventListener('click', () =>
+  applyTheme(document.body.dataset.color, document.body.dataset.mode === 'dark' ? 'light' : 'dark'));
+$('.js-color').addEventListener('change', (e) => applyTheme(e.target.value, document.body.dataset.mode));
+$('.js-mode').addEventListener('change', (e) => applyTheme(document.body.dataset.color, e.target.value));
 
 
 /* Live Clock and Date */
@@ -541,6 +542,8 @@ async function startUser(user) {
   if (currentUser === user.id || authMode === 'reset') return;
   currentUser = user.id;
   todoList = [];
+  prefs = { ...user.user_metadata.prefs };
+  showPrefs();
   const username = user.user_metadata.username || user.email;
   $('.js-user-name').textContent = username;
   $('.js-auth-overlay').hidden = true;
@@ -596,7 +599,11 @@ db?.auth.onAuthStateChange((event, session) => {
     showLogin();
   } else if (session) {
     // run after this callback finishes, as Supabase recommends
-    setTimeout(() => startUser(session.user), 0);
+    // re-check the session first, so a late event cannot log you back in after logout
+    setTimeout(async () => {
+      const { data } = await db.auth.getSession();
+      if (data.session) startUser(data.session.user);
+    }, 0);
   }
 });
 
@@ -612,6 +619,7 @@ function openSettings() {
 }
 
 function closeSettings() {
+  resetSettingsForms();
   settingsPanel.hidden = true;
   settingsButton.setAttribute('aria-expanded', 'false');
 }
@@ -655,7 +663,7 @@ const eyeIcon = (paths) => `<svg viewBox="0 0 24 24" width="20" height="20" fill
 const eyeOpen = eyeIcon('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>');
 const eyeClosed = eyeIcon('<path d="M3 9c2 4 5 6 9 6s7-2 9-6M12 15v3M7 14l-2 3M17 14l2 3"/>');
 
-const passwordToggles = [authPassword, authConfirm].map((input) => {
+const passwordToggles = [authPassword, authConfirm, $('.js-pw-current'), $('.js-pw-new'), $('.js-delete-password')].map((input) => {
   const wrap = document.createElement('div');
   wrap.className = 'password-wrap';
   input.before(wrap);
@@ -691,7 +699,7 @@ function setOptionsOpen(open) {
 // Puts a dot on the options button when something differs from the default
 function markChanges() {
   const changed = dateInput.value !== dateKey(new Date()) || timeInput.value ||
-    priorityInput.value !== '0' || categoryInput.value || repeatInput.value;
+    priorityInput.value !== (prefs.priority || '0') || categoryInput.value !== (prefs.category || '') || repeatInput.value;
   $('.js-options-button').classList.toggle('has-changes', !!changed);
 }
 
@@ -708,15 +716,90 @@ categoryFilter.addEventListener('change', renderTodoList);
 /* ===== Install on phone ===== */
 let installPrompt = null;
 const installButton = $('.js-install-button');
+installButton.hidden = window.matchMedia?.('(display-mode: standalone)').matches ?? false;
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   installPrompt = event;
-  installButton.hidden = false;
 });
 installButton.addEventListener('click', async () => {
-  if (!installPrompt) return;
+  if (!installPrompt) {
+    $('.js-settings-message').textContent = 'Use your browser menu (on iPhone: Share) and choose Add to Home Screen.';
+    return;
+  }
   await installPrompt.prompt();
   installPrompt = null;
-  installButton.hidden = true;
 });
-window.addEventListener('appinstalled', () => { installButton.hidden = true; });
+
+/* ===== Settings options ===== */
+function resetSettingsForms() {
+  $('.js-password-form').hidden = $('.js-delete-form').hidden = true;
+  ['.js-pw-current', '.js-pw-new', '.js-delete-password'].forEach((s) => { $(s).value = ''; });
+  $('.js-settings-message').textContent = '';
+  $('.js-clear-done').textContent = 'Clear completed tasks';
+}
+
+function showPrefs() {
+  $('.js-def-priority').value = prefs.priority || '0';
+  $('.js-def-category').value = prefs.category || '';
+  $('.js-week-start').value = prefs.weekStart ?? '1';
+}
+
+[['.js-def-priority', 'priority'], ['.js-def-category', 'category'], ['.js-week-start', 'weekStart']].forEach(([selector, key]) => {
+  $(selector).addEventListener('change', async (event) => {
+    prefs[key] = event.target.value;
+    if (!editingId && !nameInput.value) resetFormKeepPanel();
+    renderTodoList();
+    const { error } = await db.auth.updateUser({ data: { prefs } });
+    if (error) $('.js-settings-message').textContent = 'Not saved: ' + error.message;
+  });
+});
+
+function resetFormKeepPanel() {
+  priorityInput.value = prefs.priority || '0';
+  categoryInput.value = prefs.category || '';
+  markChanges();
+}
+
+$('.js-password-toggle').addEventListener('click', () => { $('.js-password-form').hidden = !$('.js-password-form').hidden; });
+$('.js-delete-toggle').addEventListener('click', () => { $('.js-delete-form').hidden = !$('.js-delete-form').hidden; });
+
+// Checks the current password before doing anything sensitive
+async function confirmPassword(password) {
+  const { data } = await db.auth.getUser();
+  const { error } = await db.auth.signInWithPassword({ email: data.user.email, password });
+  return !error;
+}
+
+$('.js-pw-save').addEventListener('click', async () => {
+  const message = $('.js-settings-message');
+  const next = $('.js-pw-new').value;
+  if (next.length < 6) { message.textContent = 'New password must be at least 6 characters.'; return; }
+  if (!(await confirmPassword($('.js-pw-current').value))) { message.textContent = 'Current password is wrong.'; return; }
+  const { error } = await db.auth.updateUser({ password: next });
+  if (error) { message.textContent = error.message; return; }
+  resetSettingsForms();
+  showToast('Password changed');
+});
+
+$('.js-clear-done').addEventListener('click', (event) => {
+  const count = todoList.filter((t) => t.done).length;
+  if (!count) { showToast('No completed tasks to clear'); return; }
+  if (!event.target.textContent.startsWith('Confirm')) {
+    event.target.textContent = `Confirm: delete ${count} completed`;
+    return;
+  }
+  todoList = todoList.filter((t) => !t.done);
+  write(() => db.from('tasks').delete().eq('done', true));
+  resetSettingsForms();
+  renderTodoList();
+  showToast('Completed tasks cleared');
+});
+
+$('.js-delete-forever').addEventListener('click', async () => {
+  const message = $('.js-settings-message');
+  if (!(await confirmPassword($('.js-delete-password').value))) { message.textContent = 'Password is wrong.'; return; }
+  const { error } = await db.rpc('delete_my_account');
+  if (error) { message.textContent = error.message; return; }
+  await db.auth.signOut({ scope: 'local' });
+  showToast('Account deleted');
+});

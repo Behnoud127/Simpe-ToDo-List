@@ -16,3 +16,6 @@ Today We Got A Decent Pannel For Mobile Users Letting Them Enjoy The Set Better 
 
 
 Now A Functional Setting With Usefull Options Is Available The App Also Can Be Downloaded From The Settings, Further Details Will Be Added As The Themes Are Now In Better Condition (12/15/2026)
+
+
+ Now A Compact View For Better Phone Experience, Along With The Ability To Export Files As A CSV File For Excel 

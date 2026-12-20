@@ -19,3 +19,6 @@ Now A Functional Setting With Usefull Options Is Available The App Also Can Be D
 
 
  Now A Compact View For Better Phone Experience, Along With The Ability To Export Files As A CSV File For Excel 
+
+
+Shared lists are now available for team projects of any kind you can share and add,remove people to your lists with other new features too (12/21/2026)

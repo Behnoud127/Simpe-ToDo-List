@@ -1,5 +1,12 @@
 // ===== Data =====
 let todoList = [];
+let trash = [];                // deleted in the last 7 days
+let allTasks = [];             // every task you can see, in all lists
+let currentList = null;        // null = your own tasks, otherwise a shared list id
+let lists = [];
+let peopleRows = [];
+let people = {};
+let invites = [];
 let prefs = {};                // task defaults, saved with the account            // loaded per user after login
 let currentFilter = 'all';
 let currentUser = null;
@@ -17,6 +24,8 @@ const priorityInput = $('.js-priority');
 const categoryInput = $('.js-category');
 const categoryFilter = $('.js-category-filter');
 const repeatInput = $('.js-repeat');
+const notesInput = $('.js-notes');
+const searchInput = $('.js-search');
 const PRIORITY_NAMES = ['', 'Low', 'Medium', 'High']; // 0 = none
 
 // Reads saved JSON without crashing if it is missing or damaged
@@ -33,8 +42,8 @@ function newId() {
 }
 
 // ===== Database =====
-const toRow = (t) => ({ id: t.id, user_id: currentUser, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done, priority: Number(t.priority) || 0, category: t.category || '', repeat_every: t.repeatEvery || '' });
-const fromRow = (r) => ({ id: r.id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done, priority: r.priority || 0, category: r.category || '', repeatEvery: r.repeat_every || '' });
+const toRow = (t) => ({ id: t.id, user_id: t.ownerId || currentUser, list_id: t.listId || null, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done, priority: Number(t.priority) || 0, category: t.category || '', repeat_every: t.repeatEvery || '', notes: t.notes || '', pinned: !!t.pinned, deleted_at: t.deletedAt || null, completed_at: t.completedAt || null });
+const fromRow = (r) => ({ id: r.id, ownerId: r.user_id, listId: r.list_id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done, priority: r.priority || 0, category: r.category || '', repeatEvery: r.repeat_every || '', notes: r.notes || '', pinned: !!r.pinned, deletedAt: r.deleted_at, completedAt: r.completed_at });
 
 let writeQueue = Promise.resolve(); // saves run one at a time, in order
 
@@ -45,9 +54,50 @@ function write(request) {
   });
 }
 
+// Changes go into an outbox on this device first, then sync when there is a connection
+const outboxKey = () => 'outbox:' + currentUser;
+
+function queueOp(op) {
+  let queue = readJSON(outboxKey(), []);
+  if (op.type === 'upsert') queue = queue.filter((o) => !(o.type === 'upsert' && o.row.id === op.row.id));
+  queue.push(op);
+  try { localStorage.setItem(outboxKey(), JSON.stringify(queue)); } catch {}
+}
+
+async function flushOutbox() {
+  const key = outboxKey();
+  const queue = readJSON(key, []);
+  while (queue.length) {
+    const op = queue[0];
+    let result;
+    if (op.type === 'upsert') {
+      result = await db.from('tasks').upsert(op.row);
+    } else {
+      const query = db.from('tasks').update({ deleted_at: op.stamp }).eq('done', true).is('deleted_at', null);
+      result = await (op.listId ? query.eq('list_id', op.listId) : query.is('list_id', null));
+    }
+    if (result.error && !result.error.code) return false;   // no connection: keep it for later
+    if (result.error) showToast('Not saved: ' + result.error.message);
+    queue.shift();
+    localStorage.setItem(key, JSON.stringify(queue));
+  }
+  return true;
+}
+
+function syncSoon() { writeQueue = writeQueue.then(flushOutbox); }
+
+// Keeps a copy of your tasks on this device so the app opens offline
+function rememberTasks() {
+  const byId = new Map(allTasks.map((t) => [t.id, t]));
+  todoList.concat(trash).forEach((t) => byId.set(t.id, t));
+  allTasks = [...byId.values()];
+  try { localStorage.setItem('cache:' + currentUser, JSON.stringify(allTasks)); } catch {}
+}
+
 function saveTask(task) {
-  const row = toRow(task);
-  write(() => db.from('tasks').upsert(row));
+  queueOp({ type: 'upsert', row: toRow(task) });
+  rememberTasks();
+  syncSoon();
 }
 
 function removeTask(id) {
@@ -57,14 +107,28 @@ function removeTask(id) {
 async function loadTodos() {
   const user = currentUser;
   await writeQueue;
+  await flushOutbox();
+  const day = 86400000;   // tidy up: trash after 7 days, or 90 days if it was completed
+  await db.from('tasks').delete().lt('deleted_at', new Date(Date.now() - 7 * day).toISOString()).is('completed_at', null);
+  await db.from('tasks').delete().lt('deleted_at', new Date(Date.now() - 90 * day).toISOString());
   const { data, error } = await db.from('tasks').select('*');
   if (user !== currentUser) return;
   if (error) {
-    showToast('Could not load your tasks: ' + error.message);
+    const saved = readJSON('cache:' + user, null);
+    if (!error.code && saved) {            // offline: show the copy kept on this device
+      allTasks = saved;
+      applyList();
+      renderTodoList();
+    } else {
+      showToast('Could not load your tasks: ' + error.message);
+    }
     return;
   }
-  todoList = data.map(fromRow);
+  allTasks = data.map(fromRow);
+  try { localStorage.setItem('cache:' + user, JSON.stringify(allTasks)); } catch {}
+  applyList();
   renderTodoList();
+  checkReminders();
 }
 
 function escapeHTML(text) {
@@ -101,6 +165,7 @@ function timeLeft(task) {
 function renderTodoList() {
   const today = dateKey(new Date());
   const isCalendar = currentFilter === 'calendar';
+  const query = searchInput.value.trim().toLowerCase();
 
   let shown = todoList.filter((t) => {
     if (isCalendar) return t.dueDate === selectedDate;
@@ -110,8 +175,12 @@ function renderTodoList() {
     if (currentFilter === 'upcoming') return t.dueDate > today;
     return true;
   });
+  if (!isCalendar && query) shown = shown.filter((t) => [t.name, t.notes, t.category].join(' ').toLowerCase().includes(query));
   if (!isCalendar && categoryFilter.value) shown = shown.filter((t) => t.category === categoryFilter.value);
-  shown.sort((a, b) => a.done - b.done || dueMoment(a) - dueMoment(b));
+  const byDate = (a, b) => dueMoment(a) - dueMoment(b);
+  const byPriority = (a, b) => (b.priority || 0) - (a.priority || 0);
+  shown.sort((a, b) => a.done - b.done || (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) ||
+    (prefs.sort === 'priority' ? byPriority(a, b) || byDate(a, b) : byDate(a, b)));
 
   $('.js-todo-list').innerHTML = shown.map((t) => {
     const overdue = !t.done && dueMoment(t) < new Date();
@@ -121,27 +190,35 @@ function renderTodoList() {
         <span class="custom-check"></span>
         <span class="task-name">${escapeHTML(t.name)}</span>
       </label>
+      ${t.notes ? `<div class="task-note">${escapeHTML(t.notes)}</div>` : ''}
       <div class="task-meta">
         <span>${formatDay(t.dueDate)}${t.dueTime ? ', ' + escapeHTML(t.dueTime) : ''}</span>
+        ${currentList && people[t.ownerId] ? `<span class="tag">by ${escapeHTML(people[t.ownerId])}</span>` : ''}
         ${t.repeatEvery ? `<span class="tag">↻ ${escapeHTML(t.repeatEvery)}</span>` : ''}
         ${t.category ? `<span class="tag">${escapeHTML(t.category)}</span>` : ''}
         ${t.priority ? `<span class="priority p${t.priority}">${PRIORITY_NAMES[t.priority]} priority</span>` : ''}
         <span class="badge">${t.done ? 'Done' : timeLeft(t)}</span>
       </div>
       <div class="task-actions">
+        ${t.done ? '' : '<button class="plain-button focus-btn" data-action="focus" aria-label="Start focus timer">⏱</button>'}
+        <button class="plain-button pin" data-action="pin" aria-label="${t.pinned ? 'Unpin task' : 'Pin task'}">${t.pinned ? '★' : '☆'}</button>
         <button class="plain-button" data-action="edit">Edit</button>
         <button class="plain-button" data-action="delete">Delete</button>
       </div>
     </article>`;
-  }).join('') || `<p class="empty-message">${isCalendar ? 'No tasks on this day.' : 'No tasks here. Add one above.'}</p>`;
+  }).join('') || `<p class="empty-message">${isCalendar ? 'No tasks on this day.' : query ? 'Nothing matches your search.' : 'No tasks here. Add one above.'}</p>`;
 
+  const isStats = currentFilter === 'stats';
   $('.js-calendar').hidden = !isCalendar;
-  categoryFilter.hidden = isCalendar;
-  $('.summary').hidden = isCalendar;
-  $('.task-form').hidden = isCalendar;
+  $('.js-stats').hidden = !isStats;
+  $('.list-head').hidden = $('.js-todo-list').hidden = isStats;
+  categoryFilter.hidden = searchInput.hidden = isCalendar;
+  $('.summary').hidden = $('.task-form').hidden = isCalendar || isStats;
+  if (isStats) renderStats();
   $('.js-list-title').textContent = isCalendar ? formatDay(selectedDate) : $('.js-filter-button.active').textContent;
   if (isCalendar) renderCalendar();
   renderSummary();
+  renderTrash();
 }
 
 function renderSummary() {
@@ -159,32 +236,62 @@ function renderSummary() {
   $('.js-progress').value = todoList.length ? done / todoList.length : 0;
 }
 
+let calView = localStorage.getItem('calView') === 'week' ? 'week' : 'month';
+let pickedTask = null;   // a task chosen to be moved to another day
+
+// One calendar day: its number, a colour for urgent tasks and the tasks themselves
+function dayCell(date, label, chipLimit) {
+  const key = dateKey(date);
+  const tasks = todoList.filter((t) => t.dueDate === key)
+    .sort((a, b) => a.done - b.done || (b.priority || 0) - (a.priority || 0) || dueMoment(a) - dueMoment(b));
+  const top = Math.max(0, ...tasks.filter((t) => !t.done).map((t) => t.priority || 0));
+  const classes = ['cal-day', top && `top-${top}`, key === dateKey(new Date()) && 'is-today', key === selectedDate && 'is-selected'].filter(Boolean).join(' ');
+  const chips = tasks.slice(0, chipLimit).map((t) =>
+    `<span class="chip p${t.priority || 0} ${t.done ? 'chip-done' : ''} ${t.id === pickedTask ? 'picked' : ''}" draggable="true" role="button" tabindex="0" data-task="${escapeHTML(t.id)}">${escapeHTML((t.dueTime ? t.dueTime + ' ' : '') + t.name)}</span>`).join('');
+  const more = tasks.length > chipLimit ? `<small>+${tasks.length - chipLimit} more</small>` : '';
+  const count = tasks.length ? `<i>${tasks.length}</i>` : '';
+  return `<div class="${classes}" role="button" tabindex="0" data-date="${key}" aria-label="${formatDay(key)}, ${tasks.length} tasks${top ? ', highest priority ' + PRIORITY_NAMES[top] : ''}">${label}${count}${chips}${more}</div>`;
+}
+
+function weekStartDate(from) {
+  const start = Number(prefs.weekStart ?? 1);
+  const date = new Date(from.getFullYear(), from.getMonth(), from.getDate(), 12);
+  date.setDate(date.getDate() - ((date.getDay() - start + 7) % 7));
+  return date;
+}
+
 function renderCalendar() {
-  const year = calMonth.getFullYear();
-  const month = calMonth.getMonth();
   const weekStart = Number(prefs.weekStart ?? 1);
-  const offset = (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
-  const days = new Date(year, month + 1, 0).getDate();
+  const grid = $('.js-cal-grid');
+  grid.classList.toggle('week', calView === 'week');
+  $('.js-cal-view').textContent = calView === 'week' ? 'Month' : 'Week';
+  const short = { day: 'numeric', month: 'short' };
+  let html = '';
 
-  $('.js-cal-title').textContent = calMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
-
-  let html = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((_, i, all) => `<b>${all[(i + weekStart) % 7]}</b>`).join('');
-  html += '<span></span>'.repeat(offset);
-
-  for (let day = 1; day <= days; day++) {
-    const key = dateKey(new Date(year, month, day));
-    const tasks = todoList.filter((t) => t.dueDate === key).sort((a, b) => dueMoment(a) - dueMoment(b));
-    const top = Math.max(0, ...tasks.filter((t) => !t.done).map((t) => t.priority || 0));
-    const classes = ['cal-day', top && `top-${top}`, key === dateKey(new Date()) && 'is-today', key === selectedDate && 'is-selected'].filter(Boolean).join(' ');
-    const chips = [...tasks].sort((a, b) => a.done - b.done || (b.priority || 0) - (a.priority || 0)).slice(0, 2)
-      .map((t) => `<span class="chip p${t.priority || 0} ${t.done ? 'chip-done' : ''}">${escapeHTML((t.dueTime ? t.dueTime + ' ' : '') + t.name)}</span>`)
-      .join('');
-    const more = tasks.length > 2 ? `<small>+${tasks.length - 2} more</small>` : '';
-    const count = tasks.length ? `<i>${tasks.length}</i>` : '';
-    html += `<button class="${classes}" data-date="${key}" aria-label="${formatDay(key)}, ${tasks.length} tasks${top ? ', highest priority ' + PRIORITY_NAMES[top] : ''}">${day}${count}${chips}${more}</button>`;
+  if (calView === 'week') {
+    const first = weekStartDate(new Date(selectedDate + 'T12:00'));
+    const last = new Date(first);
+    last.setDate(first.getDate() + 6);
+    $('.js-cal-title').textContent = `${first.toLocaleDateString('en-GB', short)} – ${last.toLocaleDateString('en-GB', { ...short, year: 'numeric' })}`;
+    for (let i = 0; i < 7; i++) {
+      const date = new Date(first);
+      date.setDate(first.getDate() + i);
+      html += dayCell(date, `<span class="dn">${date.toLocaleDateString('en-GB', { weekday: 'short' })} ${date.getDate()}</span>`, 50);
+    }
+  } else {
+    const year = calMonth.getFullYear();
+    const month = calMonth.getMonth();
+    const offset = (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
+    $('.js-cal-title').textContent = calMonth.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    html = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((_, i, all) => `<b>${all[(i + weekStart) % 7]}</b>`).join('');
+    html += '<span></span>'.repeat(offset);
+    for (let day = 1; day <= new Date(year, month + 1, 0).getDate(); day++) {
+      html += dayCell(new Date(year, month, day), `<span class="dn">${day}</span>`, 2);
+    }
   }
   html += `<div class="legend">${[1, 2, 3].map((p) => `<span class="priority p${p}">${PRIORITY_NAMES[p]}</span>`).join('')}</div>`;
-  $('.js-cal-grid').innerHTML = html;
+  html += '<small class="cal-hint">Move a task: drag it to another day, or tap it and then tap a day. On a phone, use Week view.</small>';
+  grid.innerHTML = html;
 }
 
 // ===== Actions =====
@@ -203,6 +310,7 @@ function resetForm() {
   priorityInput.value = prefs.priority || '0';
   categoryInput.value = prefs.category || '';
   repeatInput.value = '';
+  notesInput.value = '';
   setOptionsOpen(false);
   dateInput.value = currentFilter === 'calendar' ? selectedDate : dateKey(new Date());
   $('.js-add-button').textContent = 'Add task';
@@ -218,9 +326,9 @@ function addTodo() {
     return;
   }
 
-  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value, priority: Number(priorityInput.value), category: categoryInput.value, repeatEvery: repeatInput.value };
+  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value, priority: Number(priorityInput.value), category: categoryInput.value, repeatEvery: repeatInput.value, notes: notesInput.value.trim() };
   const existing = todoList.find((t) => t.id === editingId);
-  const task = existing || { id: newId(), done: false };
+  const task = existing || { id: newId(), done: false, listId: currentList };
   Object.assign(task, details);
   if (!existing) todoList.push(task);
 
@@ -262,6 +370,7 @@ $('.js-todo-list').addEventListener('click', (event) => {
     priorityInput.value = task.priority || 0;
     categoryInput.value = task.category || '';
     repeatInput.value = task.repeatEvery || '';
+    notesInput.value = task.notes || '';
     markChanges();
     setOptionsOpen(true);
     $('.js-add-button').textContent = 'Save task';
@@ -272,13 +381,19 @@ $('.js-todo-list').addEventListener('click', (event) => {
 
   if (action === 'toggle') {
     task.done = !task.done;
+    task.completedAt = task.done ? new Date().toISOString() : null;
     saveTask(task);
     if (task.done && task.repeatEvery) addNextRepeat(task);
+  }
+  if (action === 'focus') { startFocus(task); return; }
+  if (action === 'pin') {
+    task.pinned = !task.pinned;
+    saveTask(task);
   }
   if (action === 'delete') {
     deletedTask = task;
     todoList.splice(index, 1);
-    removeTask(id);
+    softDelete(task);
     if (editingId === id) resetForm();
     showToast('Task deleted', true);
   }
@@ -287,6 +402,8 @@ $('.js-todo-list').addEventListener('click', (event) => {
 
 $('.js-undo').addEventListener('click', () => {
   if (!deletedTask) return;
+  deletedTask.deletedAt = null;
+  trash = trash.filter((t) => t.id !== deletedTask.id);
   todoList.push(deletedTask);
   saveTask(deletedTask);
   deletedTask = null;
@@ -325,20 +442,92 @@ function addNextRepeat(task) {
 }
 
 // ===== Calendar buttons =====
+function moveTask(id, key) {
+  const task = todoList.find((t) => t.id === id);
+  pickedTask = null;
+  if (!task || task.dueDate === key) { renderCalendar(); return; }
+  task.dueDate = key;
+  saveTask(task);
+  selectedDate = key;
+  renderTodoList();
+  showToast(`Moved ${task.name} to ${formatDay(key)}`);
+}
+
 $('.js-cal-grid').addEventListener('click', (event) => {
+  const chip = event.target.closest('[data-task]');
+  if (chip) {
+    pickedTask = pickedTask === chip.dataset.task ? null : chip.dataset.task;
+    if (pickedTask) showToast('Now tap the day to move it to');
+    renderCalendar();
+    return;
+  }
   const day = event.target.closest('[data-date]');
   if (!day) return;
+  if (pickedTask) { moveTask(pickedTask, day.dataset.date); return; }
   selectedDate = day.dataset.date;
   if (!editingId) dateInput.value = selectedDate;
   renderTodoList();
+});
+
+// Keyboard: Enter or Space works like a tap
+$('.js-cal-grid').addEventListener('keydown', (event) => {
+  if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[data-task], [data-date]')) {
+    event.preventDefault();
+    event.target.click();
+  }
+});
+
+// Mouse: drag a task onto another day
+let dragging = null;
+const clearDrops = () => $('.js-cal-grid').querySelectorAll('.drop').forEach((d) => d.classList.remove('drop'));
+$('.js-cal-grid').addEventListener('dragstart', (event) => {
+  const chip = event.target.closest('[data-task]');
+  if (!chip) return;
+  dragging = chip.dataset.task;
+  event.dataTransfer.setData('text/plain', dragging);
+  event.dataTransfer.effectAllowed = 'move';
+});
+$('.js-cal-grid').addEventListener('dragover', (event) => {
+  const day = event.target.closest('[data-date]');
+  if (!day || !dragging) return;
+  event.preventDefault();
+  clearDrops();
+  day.classList.add('drop');
+});
+$('.js-cal-grid').addEventListener('drop', (event) => {
+  const day = event.target.closest('[data-date]');
+  if (!day || !dragging) return;
+  event.preventDefault();
+  const id = dragging;
+  dragging = null;
+  moveTask(id, day.dataset.date);
+});
+$('.js-cal-grid').addEventListener('dragend', () => { dragging = null; clearDrops(); });
+
+$('.js-cal-view').addEventListener('click', () => {
+  calView = calView === 'week' ? 'month' : 'week';
+  localStorage.setItem('calView', calView);
+  calMonth = new Date(selectedDate + 'T12:00');
+  renderCalendar();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && pickedTask) { pickedTask = null; renderCalendar(); }
 });
 
 function moveMonth(step) {
   calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + step, 1);
   renderCalendar();
 }
-$('.js-cal-prev').addEventListener('click', () => moveMonth(-1));
-$('.js-cal-next').addEventListener('click', () => moveMonth(1));
+function stepCalendar(direction) {
+  if (calView === 'month') { moveMonth(direction); return; }
+  const date = new Date(selectedDate + 'T12:00');
+  date.setDate(date.getDate() + 7 * direction);
+  selectedDate = dateKey(date);
+  calMonth = date;
+  renderTodoList();
+}
+$('.js-cal-prev').addEventListener('click', () => stepCalendar(-1));
+$('.js-cal-next').addEventListener('click', () => stepCalendar(1));
 $('.js-cal-today').addEventListener('click', () => {
   calMonth = new Date();
   selectedDate = dateKey(new Date());
@@ -542,6 +731,7 @@ async function startUser(user) {
   if (currentUser === user.id || authMode === 'reset') return;
   currentUser = user.id;
   todoList = [];
+  trash = [];
   prefs = { ...user.user_metadata.prefs };
   showPrefs();
   const username = user.user_metadata.username || user.email;
@@ -550,8 +740,13 @@ async function startUser(user) {
   authPassword.value = authConfirm.value = '';
   resetForm();
   renderTodoList();
+  currentList = localStorage.getItem('list:' + user.id) || null;
+  await loadLists();
   await loadTodos();
   importOldTasks(username);
+  await loadInbox();
+  startRealtime();
+  restoreFocus();
 }
 
 // Moves tasks saved by the old browser-only account with the same username
@@ -573,6 +768,14 @@ function showLogin() {
   closeSettings();
   currentUser = null;
   todoList = [];
+  trash = [];
+  allTasks = [];
+  lists = [];
+  currentList = null;
+  invites = [];
+  setFocus(null);
+  if (channel) { db.removeChannel(channel); channel = null; }
+  $('.js-inbox').hidden = $('.js-list-menu').hidden = true;
   deletedTask = null;
   $('.js-toast').hidden = true;
   resetForm();
@@ -700,7 +903,7 @@ function setOptionsOpen(open) {
 // Puts a dot on the options button when something differs from the default
 function markChanges() {
   const changed = dateInput.value !== dateKey(new Date()) || timeInput.value ||
-    priorityInput.value !== (prefs.priority || '0') || categoryInput.value !== (prefs.category || '') || repeatInput.value;
+    priorityInput.value !== (prefs.priority || '0') || categoryInput.value !== (prefs.category || '') || repeatInput.value || notesInput.value;
   $('.js-options-button').classList.toggle('has-changes', !!changed);
 }
 
@@ -736,6 +939,7 @@ function resetSettingsForms() {
   document.querySelectorAll('.set-form').forEach((form) => { form.hidden = true; });
   document.querySelectorAll('.settings-panel input').forEach((input) => { input.value = ''; });
   passwordToggles.forEach((show) => show(false));
+  renderLists();
   $('.js-settings-message').textContent = '';
   $('.js-clear-done').textContent = 'Clear completed tasks';
 }
@@ -750,9 +954,12 @@ function showPrefs() {
   $('.js-def-priority').value = prefs.priority || '0';
   $('.js-def-category').value = prefs.category || '';
   $('.js-week-start').value = prefs.weekStart ?? '1';
+  $('.js-sort').value = prefs.sort || 'date';
+  $('.js-focus-length').value = prefs.focus || '25';
+  $('.js-reminder').value = prefs.reminder || '';
 }
 
-[['.js-density', 'density'], ['.js-def-priority', 'priority'], ['.js-def-category', 'category'], ['.js-week-start', 'weekStart']].forEach(([selector, key]) => {
+[['.js-focus-length', 'focus'], ['.js-sort', 'sort'], ['.js-reminder', 'reminder'], ['.js-density', 'density'], ['.js-def-priority', 'priority'], ['.js-def-category', 'category'], ['.js-week-start', 'weekStart']].forEach(([selector, key]) => {
   $(selector).addEventListener('change', async (event) => {
     prefs[key] = event.target.value;
     applyDensity();
@@ -797,8 +1004,14 @@ $('.js-clear-done').addEventListener('click', (event) => {
     event.target.textContent = `Confirm: delete ${count} completed`;
     return;
   }
+  const stamp = new Date().toISOString();
+  const gone = todoList.filter((t) => t.done);
+  gone.forEach((t) => { t.deletedAt = stamp; });
+  trash.push(...gone);
   todoList = todoList.filter((t) => !t.done);
-  write(() => db.from('tasks').delete().eq('done', true));
+  queueOp({ type: 'clear', stamp, listId: currentList });
+  rememberTasks();
+  syncSoon();
   resetSettingsForms();
   renderTodoList();
   showToast('Completed tasks cleared');
@@ -860,3 +1073,416 @@ $('.js-export-button').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   showToast(`Exported ${todoList.length} tasks`);
 });
+
+/* ===== Search, recently deleted, stats and reminders ===== */
+searchInput.addEventListener('input', renderTodoList);
+
+// Deleting only moves a task to "Recently deleted"
+function softDelete(task) {
+  task.deletedAt = new Date().toISOString();
+  trash.push(task);
+  saveTask(task);
+}
+
+function renderTrash() {
+  const items = trash.filter((t) => Date.now() - new Date(t.deletedAt) < 7 * 86400000);
+  $('.js-trash-count').textContent = items.length || '';
+  $('.js-trash-list').innerHTML = items.map((t) =>
+    `<div class="trash-item" data-id="${escapeHTML(t.id)}"><span>${escapeHTML(t.name)}</span><button class="plain-button">Restore</button></div>`
+  ).join('') || '<p>Nothing deleted lately.</p>';
+}
+
+$('.js-trash-toggle').addEventListener('click', () => { $('.js-trash-form').hidden = !$('.js-trash-form').hidden; });
+$('.js-trash-list').addEventListener('click', (event) => {
+  const row = event.target.closest('.trash-item');
+  const task = row && trash.find((t) => t.id === row.dataset.id);
+  if (!task) return;
+  task.deletedAt = null;
+  trash = trash.filter((t) => t !== task);
+  todoList.push(task);
+  saveTask(task);
+  renderTodoList();
+  showToast('Task restored');
+});
+
+function renderStats() {
+  const all = todoList.concat(trash);
+  const doneDays = all.filter((t) => t.completedAt).map((t) => dateKey(new Date(t.completedAt)));
+  const dayKey = (back) => dateKey(new Date(Date.now() - back * 86400000));
+  const doneOn = (key) => doneDays.filter((d) => d === key).length;
+
+  let streak = 0;
+  for (let i = doneOn(dayKey(0)) ? 0 : 1; doneOn(dayKey(i)); i++) streak++;
+
+  const week = [6, 5, 4, 3, 2, 1, 0].map((back) => ({
+    n: doneOn(dayKey(back)),
+    label: new Date(dayKey(back) + 'T12:00').toLocaleDateString('en-GB', { weekday: 'short' })
+  }));
+  const open = todoList.filter((t) => !t.done);
+  const overdue = open.filter((t) => dueMoment(t) < new Date()).length;
+  const categories = {};
+  all.forEach((t) => { if (t.category) categories[t.category] = (categories[t.category] || 0) + 1; });
+  const top = Object.entries(categories).sort((a, b) => b[1] - a[1])[0];
+
+  const stat = (value, label) => `<div class="stat panel"><strong>${value}</strong><span>${label}</span></div>`;
+  $('.js-stat-grid').innerHTML =
+    stat(streak + (streak === 1 ? ' day' : ' days'), 'Current streak') +
+    stat(week.reduce((sum, d) => sum + d.n, 0), 'Done in the last 7 days') +
+    stat(todoList.filter((t) => t.done).length, 'Completed in total') +
+    stat(open.length, 'Still open') +
+    stat(overdue, 'Overdue') +
+    stat(top ? top[0] : '—', top ? `Top category (${top[1]} tasks)` : 'Top category');
+
+  const most = Math.max(1, ...week.map((d) => d.n));
+  $('.js-bars').innerHTML = week.map((d) =>
+    `<div class="bar"><b>${d.n}</b><i style="height:${Math.max(4, (d.n / most) * 90)}px"></i><span>${d.label}</span></div>`).join('');
+}
+
+// Reminders work while the app is open (browser or installed)
+navigator.serviceWorker?.register('sw.js').catch(() => {});
+
+$('.js-reminder').addEventListener('change', (event) => {
+  if (event.target.value === '' || !('Notification' in window)) return;
+  if (Notification.permission === 'default') Notification.requestPermission();
+  if (Notification.permission === 'denied') showToast('Notifications are blocked in your browser. You will still see alerts inside the app.');
+});
+
+async function notify(task, msLeft) {
+  const body = msLeft > 60000 ? `Due in ${Math.round(msLeft / 60000)} min` : 'Due now';
+  showToast(`⏰ ${task.name}: ${body}`);
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const options = { body, icon: 'icon-192.png', tag: task.id };
+  try {
+    const registration = await navigator.serviceWorker?.ready;
+    if (registration) registration.showNotification(task.name, options);
+    else new Notification(task.name, options);
+  } catch {}
+}
+
+function checkReminders() {
+  if (!currentUser || !prefs.reminder && prefs.reminder !== '0') return;
+  const lead = Number(prefs.reminder) * 60000;
+  const storeKey = 'reminded:' + currentUser;
+  const sent = readJSON(storeKey, []);
+  const now = Date.now();
+  todoList.filter((t) => !t.done && t.dueTime).forEach((t) => {
+    const due = dueMoment(t).getTime();
+    const tag = `${t.id}@${t.dueDate}T${t.dueTime}`;
+    if (sent.includes(tag) || now < due - lead || now > due + 2 * 3600000) return;
+    sent.push(tag);
+    notify(t, due - now);
+  });
+  localStorage.setItem(storeKey, JSON.stringify(sent.slice(-300)));
+}
+setInterval(checkReminders, 20000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkReminders(); });
+
+/* ===== Shared lists, invitations and live updates ===== */
+let channel = null;
+let reloadTimer;
+
+function applyList() {
+  const mine = allTasks.filter((t) => (t.listId || null) === currentList);
+  todoList = mine.filter((t) => !t.deletedAt);
+  trash = mine.filter((t) => t.deletedAt);
+}
+
+const currentListInfo = () => lists.find((l) => l.id === currentList);
+
+async function loadLists() {
+  const { data, error } = await db.rpc('my_lists');
+  if (error && !error.code) lists = readJSON('lists:' + currentUser, []);   // offline
+  else {
+    lists = error ? [] : data;
+    try { localStorage.setItem('lists:' + currentUser, JSON.stringify(lists)); } catch {}
+  }
+  if (currentList && !currentListInfo()) currentList = null;
+  await loadPeople();
+  renderLists();
+}
+
+async function loadPeople() {
+  peopleRows = [];
+  people = {};
+  if (!currentList) return;
+  const { data } = await db.rpc('list_people', { lid: currentList });
+  peopleRows = data || [];
+  peopleRows.forEach((p) => { people[p.user_id] = p.username; });
+}
+
+function renderLists() {
+  const info = currentListInfo();
+  $('.js-list-name').textContent = info ? info.name : 'To Do List';
+  $('.js-list-menu').innerHTML =
+    `<button data-list="" class="${info ? '' : 'on'}">My tasks</button>` +
+    lists.map((l) => `<button data-list="${l.id}" class="${l.id === currentList ? 'on' : ''}">${escapeHTML(l.name)} <small>${l.members} people</small></button>`).join('') +
+    '<button data-new class="new">＋ New shared list</button>';
+  $('.js-shared-current').hidden = !info;
+  if (!info) return;
+  $('.js-people-list').innerHTML = peopleRows.map((p) =>
+    `<div class="trash-item" data-uid="${p.user_id}"><span>${escapeHTML(p.username)}${p.role === 'owner' ? ' (owner)' : ''}</span>${info.is_owner && p.role !== 'owner' ? '<button class="plain-button" data-remove>Remove</button>' : ''}</div>`).join('');
+  $('.js-invite-box').hidden = !info.is_owner;
+  const leave = $('.js-leave-list');
+  delete leave.dataset.sure;
+  leave.textContent = info.is_owner ? 'Delete this list' : 'Leave this list';
+}
+
+async function switchList(id) {
+  currentList = id || null;
+  localStorage.setItem('list:' + currentUser, currentList || '');
+  $('.js-list-menu').hidden = true;
+  resetForm();
+  await loadPeople();
+  renderLists();
+  applyList();
+  renderTodoList();
+  loadTodos();
+}
+
+$('.js-list-switch').addEventListener('click', () => {
+  closeSettings();
+  $('.js-inbox').hidden = true;
+  const menu = $('.js-list-menu');
+  menu.hidden = !menu.hidden;
+  $('.js-list-switch').setAttribute('aria-expanded', String(!menu.hidden));
+});
+$('.js-list-menu').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if ('new' in button.dataset) {
+    $('.js-list-menu').hidden = true;
+    // wait until this click has finished, or the settings panel treats it as an outside click and closes
+    setTimeout(() => {
+      openSettings();
+      $('.js-newlist-form').hidden = false;
+      $('.js-newlist-name').focus();
+    }, 0);
+  } else {
+    switchList(button.dataset.list);
+  }
+});
+
+$('.js-newlist-toggle').addEventListener('click', () => { $('.js-newlist-form').hidden = !$('.js-newlist-form').hidden; });
+$('.js-people-toggle').addEventListener('click', () => { $('.js-people-form').hidden = !$('.js-people-form').hidden; });
+
+$('.js-newlist-save').addEventListener('click', async () => {
+  const name = $('.js-newlist-name').value.trim();
+  if (!name) { $('.js-settings-message').textContent = 'Give the list a name.'; return; }
+  const { data, error } = await db.rpc('create_list', { list_name: name });
+  if (error) { $('.js-settings-message').textContent = error.message; return; }
+  resetSettingsForms();
+  await loadLists();
+  await switchList(data);
+  showToast('Created ' + name + '. Invite people from Settings.');
+});
+
+$('.js-invite-save').addEventListener('click', async () => {
+  const uname = $('.js-invite-name').value.trim();
+  if (!uname) { $('.js-settings-message').textContent = 'Type their username.'; return; }
+  const { error } = await db.rpc('invite_to_list', { lid: currentList, uname });
+  if (error) { $('.js-settings-message').textContent = error.message; return; }
+  resetSettingsForms();
+  showToast('Invitation sent to ' + uname.toLowerCase());
+});
+
+$('.js-people-list').addEventListener('click', async (event) => {
+  if (!('remove' in event.target.dataset)) return;
+  const { error } = await db.rpc('remove_member', { lid: currentList, uid: event.target.closest('[data-uid]').dataset.uid });
+  if (error) { $('.js-settings-message').textContent = error.message; return; }
+  await loadLists();
+});
+
+$('.js-leave-list').addEventListener('click', async (event) => {
+  if (!event.target.dataset.sure) {
+    event.target.dataset.sure = '1';
+    event.target.textContent = 'Tap again to confirm';
+    return;
+  }
+  const owner = currentListInfo()?.is_owner;
+  const { error } = await db.rpc(owner ? 'delete_list' : 'leave_list', { lid: currentList });
+  if (error) { $('.js-settings-message').textContent = error.message; return; }
+  closeSettings();
+  await switchList(null);
+  await loadLists();
+  showToast(owner ? 'List deleted' : 'You left the list');
+});
+
+/* Inbox */
+async function pushNotice(title, body, tag) {
+  showToast(body);
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const options = { body, icon: 'icon-192.png', tag };
+  try {
+    const registration = await navigator.serviceWorker?.ready;
+    if (registration) registration.showNotification(title, options);
+    else new Notification(title, options);
+  } catch {}
+}
+
+async function loadInbox() {
+  const { data, error } = await db.rpc('my_invites');
+  invites = error ? [] : data;
+  $('.js-inbox-badge').textContent = invites.length;
+  $('.js-inbox-badge').hidden = !invites.length;
+  $('.js-inbox-list').innerHTML = invites.map((i) =>
+    `<div class="inbox-item" data-id="${i.id}"><p><strong>${escapeHTML(i.from_username)}</strong> has invited you to <strong>${escapeHTML(i.list_name)}</strong></p>
+      <div class="inbox-actions"><button class="add-todo-button" data-accept>Accept</button><button class="plain-button" data-decline>Decline</button></div></div>`
+  ).join('') || '<p class="empty-message">No invitations.</p>';
+
+  // announce each invitation once
+  const key = 'invite-seen:' + currentUser;
+  const seen = readJSON(key, []);
+  const fresh = invites.filter((i) => !seen.includes(i.id));
+  if (!fresh.length) return;
+  localStorage.setItem(key, JSON.stringify(seen.concat(fresh.map((i) => i.id)).slice(-200)));
+  const text = `${fresh[0].from_username} has invited you to ${fresh[0].list_name}`;
+  pushNotice('New invitation', fresh.length > 1 ? `${text} (+${fresh.length - 1} more)` : text, 'invite-' + fresh[0].id);
+}
+
+$('.js-inbox-button').addEventListener('click', () => {
+  closeSettings();
+  $('.js-list-menu').hidden = true;
+  const panel = $('.js-inbox');
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) {
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    loadInbox();
+  }
+});
+$('.js-settings-button').addEventListener('click', () => { $('.js-inbox').hidden = $('.js-list-menu').hidden = true; });
+
+$('.js-inbox-list').addEventListener('click', async (event) => {
+  const item = event.target.closest('[data-id]');
+  const accept = 'accept' in event.target.dataset;
+  if (!item || !(accept || 'decline' in event.target.dataset)) return;
+  const invite = invites.find((i) => i.id === item.dataset.id);
+  const { error } = await db.rpc('respond_invite', { invite: item.dataset.id, accept });
+  if (error) { showToast(error.message); return; }
+  await loadInbox();
+  if (accept && invite) {
+    $('.js-inbox').hidden = true;
+    await loadLists();
+    await loadTodos();
+    await switchList(invite.list_id);
+    showToast('You joined ' + invite.list_name);
+  }
+});
+
+document.addEventListener('click', (event) => {
+  const path = event.composedPath();
+  if (!path.includes($('.js-inbox')) && !path.includes($('.js-inbox-button'))) $('.js-inbox').hidden = true;
+  if (!path.includes($('.js-list-menu')) && !path.includes($('.js-list-switch'))) $('.js-list-menu').hidden = true;
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') $('.js-inbox').hidden = $('.js-list-menu').hidden = true;
+});
+document.addEventListener('visibilitychange', () => { if (currentUser && !document.hidden) loadInbox(); });
+
+/* Live updates: other people's changes and new invitations show up by themselves */
+function startRealtime() {
+  if (channel) db.removeChannel(channel);
+  const me = currentUser;
+  channel = db.channel('app-' + me)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, () => {
+      clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(loadTodos, 400);
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'list_invites', filter: 'to_user=eq.' + me }, loadInbox)
+    .subscribe();
+}
+
+/* ===== Focus timer ===== */
+const baseTitle = document.title;
+let focus = null;   // { taskId, name, phase: 'focus' | 'break', endAt, left }
+
+function setFocus(state) {
+  focus = state;
+  if (state) localStorage.setItem('focus', JSON.stringify({ ...state, user: currentUser }));
+  else localStorage.removeItem('focus');
+  tickFocus();
+}
+
+function startFocus(task) {
+  const minutes = Number(prefs.focus) || 25;
+  setFocus({ taskId: task.id, name: task.name, phase: 'focus', endAt: Date.now() + minutes * 60000, left: null });
+  showToast(`Focus started: ${minutes} minutes`);
+}
+
+function restoreFocus() {
+  const saved = readJSON('focus', null);
+  if (saved && saved.user === currentUser) setFocus(saved);
+}
+
+function beep() {
+  try {
+    const audio = new (window.AudioContext || window.webkitAudioContext)();
+    const tone = audio.createOscillator();
+    tone.frequency.value = 880;
+    tone.connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 0.35);
+  } catch {}
+  navigator.vibrate?.(200);
+}
+
+function finishPhase() {
+  const minutes = Number(prefs.focus) || 25;
+  const rest = minutes >= 45 ? 10 : 5;
+  beep();
+  if (focus.phase === 'focus') {
+    pushNotice('Focus finished', `Nice work on ${focus.name}. Take a ${rest}-minute break.`, 'focus');
+    setFocus({ ...focus, phase: 'break', endAt: Date.now() + rest * 60000, left: null });
+  } else {
+    pushNotice('Break over', 'Ready for another round?', 'focus');
+    setFocus(null);
+  }
+}
+
+function tickFocus() {
+  const pill = $('.js-focus');
+  pill.hidden = !focus;
+  document.body.classList.toggle('focusing', !!focus);
+  if (!focus) { document.title = baseTitle; return; }
+  const left = focus.left ?? focus.endAt - Date.now();
+  if (focus.left == null && left <= 0) { finishPhase(); return; }
+  const seconds = Math.max(0, Math.ceil(left / 1000));
+  const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  $('.js-focus-phase').textContent = focus.phase === 'focus' ? 'Focus' : 'Break';
+  $('.js-focus-time').textContent = clock;
+  $('.js-focus-task').textContent = focus.name;
+  $('.js-focus-pause').textContent = focus.left == null ? 'Pause' : 'Resume';
+  document.title = `${clock} · ${baseTitle}`;
+}
+
+$('.js-focus-pause').addEventListener('click', () => {
+  if (focus.left == null) setFocus({ ...focus, left: focus.endAt - Date.now() });
+  else setFocus({ ...focus, endAt: Date.now() + focus.left, left: null });
+});
+$('.js-focus-stop').addEventListener('click', () => setFocus(null));
+setInterval(tickFocus, 1000);
+
+/* ===== Offline ===== */
+function showOnlineState() { $('.js-offline').hidden = navigator.onLine; }
+window.addEventListener('offline', showOnlineState);
+window.addEventListener('online', async () => {
+  showOnlineState();
+  if (!currentUser) return;
+  await flushOutbox();
+  loadLists();
+  loadTodos();
+});
+showOnlineState();
+
+// Opening the app with no connection: use the login saved on this device
+function storedUser() {
+  try {
+    const key = 'sb-' + new URL(SUPABASE_URL.trim()).hostname.split('.')[0] + '-auth-token';
+    return JSON.parse(sessionStore.getItem(key))?.user || null;
+  } catch { return null; }
+}
+setTimeout(() => {
+  if (!currentUser && !navigator.onLine) {
+    const user = storedUser();
+    if (user) startUser(user);
+  }
+}, 1500);

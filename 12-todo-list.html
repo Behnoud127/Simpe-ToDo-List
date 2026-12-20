@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>To Do List</title>
+    <link rel="icon" href="icon-192.png">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="apple-touch-icon" href="icon-192.png">
+    <meta name="theme-color" content="#191c1d">
+    <link rel="stylesheet" href="styles/12-todo-list.css">
+  </head>
+
+  <body data-color="purple" data-mode="dark">
+          <div class="auth-overlay js-auth-overlay">
+        <div class="auth-card">
+          <h2 class="js-auth-title">Log in</h2>
+
+          <input class="auth-input js-auth-username" placeholder="Username" autocomplete="username" maxlength="20">
+          <input class="auth-input js-auth-email" type="email" placeholder="Email" autocomplete="email">
+          <input class="auth-input js-auth-password" type="password" placeholder="Password" autocomplete="current-password">
+          <input class="auth-input js-auth-confirm" type="password" placeholder="Confirm password" autocomplete="new-password" hidden>
+
+          <label class="remember-label">
+            <input type="checkbox" class="js-remember"> Remember me
+          </label>
+
+          <p class="auth-error js-auth-error"></p>
+
+          <button class="auth-submit js-auth-submit">Log in</button>
+          <button class="auth-switch js-auth-forgot">Forgot password?</button>
+          <button class="auth-switch js-auth-switch">No account? Create one</button>
+        </div>
+      </div>
+    <header class="header">
+     <div class="header-left">
+           <button class="theme-button js-theme-button" aria-label="Switch to day theme" title="Switch theme">
+            <span class="js-theme-icon" aria-hidden="true">☼</span>
+           </button>
+
+            <button class="theme-button js-settings-button" aria-label="Open settings" aria-expanded="false" title="Settings">
+            <span aria-hidden="true">&#9881;&#xFE0E;</span>
+          </button>
+            <button class="theme-button js-inbox-button" aria-label="Invitations" title="Invitations">
+            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3.5 7l8.5 6 8.5-6"/></svg>
+            <span class="badge-dot js-inbox-badge" hidden></span>
+          </button>
+      </div>
+
+      <div class="header-center">
+        <h1><button class="list-switch js-list-switch" aria-expanded="false" aria-label="Switch list"><span class="js-list-name">To Do List</span> <span aria-hidden="true">▾</span></button></h1>
+      </div>
+
+     <div class="header-right">
+        <div class="datetime-container">
+          <div class="clock js-clock">00:00:00</div>
+          <div class="date js-date">Loading date...</div>
+        </div>
+      </div>
+    </header>
+
+
+
+          <div class="list-menu js-list-menu" hidden></div>
+    <div class="settings-backdrop"></div>
+    <div class="settings-panel inbox-panel js-inbox" hidden>
+      <div class="settings-panel-header"><span class="settings-title">Invitations</span></div>
+      <div class="js-inbox-list"></div>
+    </div>
+
+    <div class="settings-backdrop"></div>
+    <div class="settings-panel js-settings-panel" hidden>
+      <div class="settings-panel-header">
+        <span class="settings-title">Settings</span>
+        <button class="settings-close js-settings-close" aria-label="Close settings">✕</button>
+      </div>
+      <p class="settings-user">Signed in as <strong class="js-user-name"></strong></p>
+
+      <h3>Account</h3>
+      <button class="set-row js-username-toggle">Change username <span>›</span></button>
+      <div class="set-form js-username-form" hidden>
+        <input class="auth-input js-username-new" placeholder="New username" autocomplete="off" maxlength="20">
+        <button class="add-todo-button js-username-save">Save username</button>
+      </div>
+      <button class="set-row js-email-toggle">Change email <span>›</span></button>
+      <div class="set-form js-email-form" hidden>
+        <input type="email" class="auth-input js-email-new" placeholder="New email" autocomplete="email">
+        <input type="password" class="auth-input js-email-pw" placeholder="Current password" autocomplete="current-password">
+        <p>We send a confirmation link. Your email changes after you click it.</p>
+        <button class="add-todo-button js-email-save">Send confirmation</button>
+      </div>
+      <button class="set-row js-password-toggle">Change password <span>›</span></button>
+      <div class="set-form js-password-form" hidden>
+        <input type="password" class="auth-input js-pw-current" placeholder="Current password" autocomplete="current-password">
+        <input type="password" class="auth-input js-pw-new" placeholder="New password" autocomplete="new-password">
+        <button class="add-todo-button js-pw-save">Save password</button>
+      </div>
+
+      <h3>Appearance</h3>
+      <label class="set-row"><span>Theme</span><select class="js-color"><option value="purple">Purple</option><option value="coral">Coral</option><option value="ocean">Ocean &amp; Sand</option></select></label>
+      <label class="set-row"><span>Compact view</span><select class="js-density"><option value="comfortable">Off</option><option value="compact">On</option></select></label>
+      <label class="set-row"><span>Dark or light</span><select class="js-mode"><option value="dark">Dark</option><option value="light">Light</option></select></label>
+
+      <h3>Tasks</h3>
+      <label class="set-row"><span>Default priority</span><select class="js-def-priority"><option value="0">None</option><option value="1">Low</option><option value="2">Medium</option><option value="3">High</option></select></label>
+      <label class="set-row"><span>Default category</span><select class="js-def-category"><option value="">None</option><option value="School">School</option><option value="Work">Work</option><option value="Home">Home</option><option value="Personal">Personal</option></select></label>
+      <label class="set-row"><span>Week starts on</span><select class="js-week-start"><option value="1">Monday</option><option value="0">Sunday</option><option value="6">Saturday</option></select></label>
+      <label class="set-row"><span>Focus timer</span><select class="js-focus-length"><option value="15">15 min</option><option value="25">25 min</option><option value="45">45 min</option><option value="60">60 min</option></select></label>
+      <label class="set-row"><span>Sort tasks by</span><select class="js-sort"><option value="date">Date</option><option value="priority">Priority</option></select></label>
+      <label class="set-row"><span>Reminders</span><select class="js-reminder"><option value="">Off</option><option value="0">At due time</option><option value="15">15 min before</option><option value="60">1 hour before</option></select></label>
+      <button class="set-row js-export-button">Export my tasks <span>⤓</span></button>
+      <button class="set-row js-clear-done">Clear completed tasks</button>
+      <button class="set-row js-trash-toggle">Recently deleted <span class="js-trash-count"></span></button>
+      <div class="set-form js-trash-form" hidden>
+        <div class="js-trash-list"></div>
+        <p>Deleted tasks are kept for 7 days.</p>
+      </div>
+
+      <h3>Shared lists</h3>
+      <button class="set-row js-newlist-toggle">New shared list <span>＋</span></button>
+      <div class="set-form js-newlist-form" hidden>
+        <input class="auth-input js-newlist-name" placeholder="List name, like Groceries" autocomplete="off" maxlength="40">
+        <button class="add-todo-button js-newlist-save">Create list</button>
+      </div>
+      <div class="js-shared-current" hidden>
+        <button class="set-row js-people-toggle">People &amp; invites <span>›</span></button>
+        <div class="set-form js-people-form" hidden>
+          <div class="js-people-list"></div>
+          <div class="set-form js-invite-box">
+            <input class="auth-input js-invite-name" placeholder="Username to invite" autocomplete="off" maxlength="40">
+            <button class="add-todo-button js-invite-save">Send invitation</button>
+          </div>
+        </div>
+        <button class="set-row danger js-leave-list">Leave this list</button>
+      </div>
+
+      <h3>App</h3>
+      <button class="set-row js-install-button">Install app</button>
+
+      <div class="set-end">
+        <button class="set-row js-logout-button">Log out</button>
+        <button class="set-row danger js-delete-toggle">Delete account</button>
+        <div class="set-form js-delete-form" hidden>
+          <p>This permanently removes your account and all tasks.</p>
+          <input type="password" class="auth-input js-delete-password" placeholder="Your password" autocomplete="current-password">
+          <button class="add-todo-button delete-forever js-delete-forever">Delete forever</button>
+        </div>
+        <p class="form-error js-settings-message" role="alert"></p>
+      </div>
+    </div>
+
+    <aside class="sidebar">
+      <h2>Menu</h2>
+    <nav >
+    <a href="#" class="js-filter-button active" data-filter="all">All Tasks</a>
+      <a href="#" class="js-filter-button" data-filter="today">Today</a>
+      <a href="#" class="js-filter-button" data-filter="upcoming">Upcoming</a>
+      <a href="#" class="js-filter-button" data-filter="completed">Completed</a>
+      <a href="#" class="js-filter-button" data-filter="calendar">Calendar</a>
+      <a href="#" class="js-filter-button" data-filter="stats">Stats</a>
+    </nav>
+    </aside>
+
+    <main class="main-content">
+      <p class="offline-note js-offline" role="status" hidden>You are offline. Keep working: changes are saved on this device and sync when you are back online.</p>
+      <section class="summary panel" aria-live="polite">
+        <strong class="js-summary-main"></strong>
+        <span class="js-summary-sub"></span>
+        <progress class="js-progress" max="1" value="0" aria-label="Tasks completed"></progress>
+      </section>
+
+      <div class="task-form panel">
+        <input placeholder="What do you need to do?" class="js-input name-input" aria-label="Task name" maxlength="200">
+        <button type="button" class="plain-button options-button js-options-button" aria-label="Task details" aria-expanded="false">☰</button>
+        <div class="sheet-backdrop js-backdrop"></div>
+        <div class="task-options js-options">
+          <div class="sheet-head"><strong>Task details</strong><button type="button" class="plain-button js-options-done">Done</button></div>
+            <label class="option"><span>Date</span><input type="date" class="js-due-date-input due-date-input" aria-label="Due date"></label>
+            <label class="option"><span>Time</span><input type="time" class="js-due-time-input due-date-input" aria-label="Due time (optional)"></label>
+            <label class="option"><span>Priority</span><select class="js-priority due-date-input" aria-label="Priority (optional)">
+          <option value="0">No priority</option>
+          <option value="1">Low</option>
+          <option value="2">Medium</option>
+          <option value="3">High</option>
+        </select></label>
+            <label class="option"><span>Category</span><select class="js-category due-date-input" aria-label="Category (optional)"><option value="">No category</option><option>School</option><option>Work</option><option>Home</option><option>Personal</option></select></label>
+            <label class="option"><span>Repeat</span><select class="js-repeat due-date-input" aria-label="Repeat (optional)"><option value="">Does not repeat</option><option>Daily</option><option>Weekly</option><option>Monthly</option></select></label>
+            <label class="option wide"><span>Notes</span><input class="due-date-input js-notes" placeholder="Notes (optional)" maxlength="500"></label>
+        </div>
+        <button class="add-todo-button js-add-button">Add task</button>
+        <button class="plain-button js-cancel-edit" hidden>Cancel</button>
+        <p class="form-error js-form-error" role="alert"></p>
+      </div>
+
+      <section class="calendar panel js-calendar" hidden>
+        <div class="cal-head">
+          <h2 class="js-cal-title"></h2>
+          <button class="plain-button js-cal-view" aria-label="Switch between week and month view">Week</button>
+          <button class="plain-button js-cal-prev" aria-label="Previous month">‹</button>
+          <button class="plain-button js-cal-today">Today</button>
+          <button class="plain-button js-cal-next" aria-label="Next month">›</button>
+        </div>
+        <div class="cal-grid js-cal-grid"></div>
+      </section>
+
+      <section class="stats js-stats" hidden>
+        <div class="stat-grid js-stat-grid"></div>
+        <div class="panel"><h3 class="stats-title">Last 7 days</h3><div class="bars js-bars"></div></div>
+      </section>
+
+      <div class="list-head">
+        <h2 class="list-title js-list-title"></h2>
+        <input type="search" class="due-date-input js-search" placeholder="Search tasks" aria-label="Search tasks" maxlength="100">
+        <select class="js-category-filter due-date-input" aria-label="Filter by category"><option value="">All categories</option><option>School</option><option>Work</option><option>Home</option><option>Personal</option></select>
+      </div>
+      <div class="js-todo-list task-list"></div>
+
+      <div class="focus-pill js-focus" hidden>
+        <span class="js-focus-phase">Focus</span>
+        <strong class="js-focus-time">25:00</strong>
+        <span class="focus-task js-focus-task"></span>
+        <button class="plain-button js-focus-pause">Pause</button>
+        <button class="plain-button js-focus-stop" aria-label="Stop timer">✕</button>
+      </div>
+
+      <div class="toast js-toast" role="status" hidden>
+        <span class="js-toast-text"></span>
+        <button class="plain-button js-undo" hidden>Undo</button>
+      </div>
+    </main>
+
+    <script>
+      // Shows problems on the login card instead of leaving dead buttons
+      const report = (text) => { document.querySelector('.js-auth-error').textContent = text; };
+      window.addEventListener('error', (event) => {
+        const file = event.target.src || event.filename;
+        if (file) report('Problem in ' + file.split('/').slice(-2).join('/') + ': ' + (event.message || 'file not found'));
+      }, true);
+      window.addEventListener('load', () => {
+        if (!window.appReady && !document.querySelector('.js-auth-error').textContent) {
+          report('scrips/12-todo-js.js did not run. Check the file name and folder.');
+        }
+      });
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+    <script src="scrips/config.js"></script>
+    <script src="scrips/12-todo-js.js"></script>
+
+    <footer class="footer">
+      <p>Made By @Behnoud</p>
+    </footer>
+  </body>
+</html>

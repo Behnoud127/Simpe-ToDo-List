@@ -264,3 +264,66 @@ body.focusing .main-content { padding-bottom: 90px; }
   .cal-grid.week .chip { display: block; font-size: 13px; padding: 4px 8px; }
   .cal-grid.week .cal-day small { display: block; }
 }
+
+/* Grouped navigation */
+.nav-parent { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 11px 14px; border: 0; border-radius: 12px; background: transparent; color: var(--muted); font-weight: 600; text-align: left; }
+.nav-parent:hover { background: var(--line); color: var(--text); }
+.nav-parent.active { background: var(--accent); color: var(--on); }
+.caret { transition: transform .15s; }
+.nav-group.collapsed .caret { transform: rotate(-90deg); }
+.nav-sub { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 6px 12px; padding-left: 8px; border-left: 1px solid var(--line); }
+.nav-group.collapsed .nav-sub { display: none; }
+.nav-sub a { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; font-size: 14px; }
+.nav-sub a.active { background: var(--line); color: var(--text); font-weight: 600; }
+.count { opacity: .75; }
+.nav-current { display: none; }
+.date .short { display: none; }
+
+/* Phone: three tabs, one row; header that always fits */
+@media (max-width: 700px) {
+  .sidebar nav { overflow: visible; }
+  .nav-group { flex: 1 1 0; }
+  .sidebar nav > a, .nav-parent { flex: 1 1 0; justify-content: center; padding: 10px 6px; font-size: 13px; text-align: center; }
+  .nav-parent { gap: 4px; }
+  .nav-static { display: none; }
+  .nav-current { display: inline; }
+  .nav-sub { display: none; position: absolute; top: calc(100% - 2px); left: 8px; z-index: 3; width: 230px; margin: 0; padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 14px 40px rgba(0,0,0,.35); }
+  .nav-group.open .nav-sub { display: flex; }
+  .nav-sub a { flex: none; padding: 11px 12px; font-size: 15px; text-align: left; }
+
+  .header { padding: 0 6px; }
+  .header-left { flex: 0 0 auto; gap: 0; }
+  .header .theme-button { width: 36px; height: 36px; font-size: 21px; }
+  .header-center { min-width: 0; flex: 1 1 0; padding-left: 4px; }
+  .header h1 { min-width: 0; max-width: 100%; }
+  .list-switch { max-width: 100%; }
+  .header-right { flex: 0 0 auto; }
+  .clock .sec, .date .long { display: none; }
+  .date .short { display: inline; }
+}
+
+/* Private notes and the PIN box */
+.notes-page { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 12px; align-items: start; }
+.notes-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.notes-head h2 { margin: 0; font-size: 18px; }
+.note-card { display: block; width: 100%; margin-top: 8px; padding: 10px 12px; text-align: left; border: 1px solid var(--line); border-radius: 12px; background: var(--field); color: var(--text); }
+.note-card:hover, .note-card.on { border-color: var(--accent); }
+.note-card strong, .note-card span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note-card span, .note-card small { color: var(--muted); font-size: 13px; }
+.notes-hint { margin: 12px 0 0; font-size: 12px; color: var(--muted); }
+.note-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.note-bar .js-note-status { flex: 1; color: var(--muted); font-size: 13px; }
+.js-note-back { display: none; }
+.note-body { display: block; width: 100%; min-height: 50vh; resize: vertical; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--field); color: var(--text); font: inherit; font-size: 16px; line-height: 1.5; }
+.note-empty { padding: 40px 10px; text-align: center; color: var(--muted); }
+.pin-overlay { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; padding: 16px; background: rgba(0,0,0,.6); }
+.pin-card { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.pin-card h3 { margin: 0 0 4px; }
+.pin-input { text-align: center; font-size: 24px; letter-spacing: 12px; }
+.pin-actions { display: flex; gap: 8px; justify-content: center; }
+@media (max-width: 700px) {
+  .notes-page { grid-template-columns: 1fr; }
+  .notes-page.editing .notes-list, .notes-page:not(.editing) .note-editor { display: none; }
+  .js-note-back { display: inline-flex; align-items: center; }
+  .note-body { min-height: 55vh; }
+}

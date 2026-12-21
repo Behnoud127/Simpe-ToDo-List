@@ -213,12 +213,18 @@ function renderTodoList() {
   $('.js-stats').hidden = !isStats;
   $('.list-head').hidden = $('.js-todo-list').hidden = isStats;
   categoryFilter.hidden = searchInput.hidden = isCalendar;
-  $('.summary').hidden = $('.task-form').hidden = isCalendar || isStats;
+  const isNotes = currentFilter === 'notes';
+  $('.js-notes-page').hidden = !isNotes;
+  $('.summary').hidden = $('.task-form').hidden = isCalendar || isStats || isNotes;
+  $('.list-head').hidden = $('.js-todo-list').hidden = isStats || isNotes;
   if (isStats) renderStats();
+  if (isNotes && !notesShown) enterNotes();
+  if (!isNotes && notesShown) leaveNotes();
   $('.js-list-title').textContent = isCalendar ? formatDay(selectedDate) : $('.js-filter-button.active').textContent;
   if (isCalendar) renderCalendar();
   renderSummary();
   renderTrash();
+  renderNavCounts();
 }
 
 function renderSummary() {
@@ -583,14 +589,11 @@ function updateDateTime() {
 
   const now = new Date();
 
-  clockElement.textContent = now.toLocaleTimeString('en-GB');
-
-  dateElement.textContent = now.toLocaleDateString('en-GB', {
-    weekday: 'long',
-    day: 'numeric',
-    month: 'long',
-    year: 'numeric'
-  });
+  const time = now.toLocaleTimeString('en-GB');
+  clockElement.innerHTML = `${time.slice(0, 5)}<span class="sec">${time.slice(5)}</span>`;
+  const long = now.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  const short = now.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  dateElement.innerHTML = `<span class="long">${long}</span><span class="short">${short}</span>`;
 }
 
 updateDateTime();
@@ -1486,3 +1489,397 @@ setTimeout(() => {
     if (user) startUser(user);
   }
 }, 1500);
+
+/* ===== Grouped navigation ===== */
+const TASK_VIEWS = ['all', 'today', 'upcoming', 'completed'];
+const navGroup = $('.js-nav-group');
+const onPhone = () => window.matchMedia?.('(max-width: 700px)').matches;
+
+function renderNavCounts() {
+  const today = dateKey(new Date());
+  const open = todoList.filter((t) => !t.done);
+  const counts = {
+    all: open.length,
+    today: open.filter((t) => t.dueDate === today).length,
+    upcoming: open.filter((t) => t.dueDate > today).length,
+    completed: todoList.length - open.length
+  };
+  document.querySelectorAll('[data-count]').forEach((el) => { el.textContent = counts[el.dataset.count] || ''; });
+}
+
+function updateNav() {
+  const inTasks = TASK_VIEWS.includes(currentFilter);
+  const name = $('.js-filter-button.active .nav-text')?.textContent;
+  $('.js-nav-parent').classList.toggle('active', inTasks);
+  $('.nav-current').textContent = inTasks && currentFilter !== 'all' ? name : 'Tasks';
+}
+
+$('.js-nav-parent').addEventListener('click', () => {
+  const open = onPhone() ? navGroup.classList.toggle('open') : !navGroup.classList.toggle('collapsed');
+  $('.js-nav-parent').setAttribute('aria-expanded', String(open));
+});
+document.querySelectorAll('.js-filter-button').forEach((button) => button.addEventListener('click', () => {
+  navGroup.classList.remove('open');
+  updateNav();
+}));
+document.addEventListener('click', (event) => { if (!event.composedPath().includes(navGroup)) navGroup.classList.remove('open'); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') navGroup.classList.remove('open'); });
+updateNav();
+
+/* ===== Private notes ===== */
+let notes = [];
+let notesShown = false;
+let openNote = null;     // { id, locked, isNew }
+let vault = null;        // { salt, verifier } from the database, or null until a PIN is chosen
+let vaultKey = null;     // the unlocked key: kept in memory only, never saved
+let saveTimer = null;
+let idleTimer;
+let hideTimer;
+let pinResolve = null;
+let pinValidate = null;
+
+/* Encryption: AES-GCM, with the key made from the PIN (PBKDF2). Only this device can read locked notes. */
+function bytesToB64(buffer) {
+  let text = '';
+  new Uint8Array(buffer).forEach((byte) => { text += String.fromCharCode(byte); });
+  return btoa(text);
+}
+const b64ToBytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+async function deriveKey(pin, saltB64) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: b64ToBytes(saltB64), iterations: 300000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function seal(key, text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
+  return bytesToB64(iv) + '.' + bytesToB64(data);
+}
+async function unseal(key, sealed) {
+  const [iv, data] = sealed.split('.');
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64ToBytes(iv) }, key, b64ToBytes(data));
+  return new TextDecoder().decode(plain);
+}
+
+/* Slows down guessing: 5 wrong PINs in a row means a wait */
+const failKey = () => 'pinfail:' + currentUser;
+function pinWait() {
+  const fails = readJSON(failKey(), { n: 0, until: 0 });
+  return Math.max(0, Math.ceil((fails.until - Date.now()) / 1000));
+}
+function pinFailed() {
+  const fails = readJSON(failKey(), { n: 0, until: 0 });
+  fails.n++;
+  if (fails.n % 5 === 0) fails.until = Date.now() + 30000 * (fails.n / 5);
+  localStorage.setItem(failKey(), JSON.stringify(fails));
+}
+
+// Returns the key when the PIN is right, otherwise null
+async function checkPin(pin) {
+  if (pinWait()) return null;
+  try {
+    const key = await deriveKey(pin, vault.salt);
+    if (await unseal(key, vault.verifier) !== 'ok') throw new Error('wrong');
+    localStorage.removeItem(failKey());
+    return key;
+  } catch {
+    pinFailed();
+    return null;
+  }
+}
+
+/* PIN box */
+function askPin({ title, confirm = false, button, forgot = false, validate }) {
+  $('.js-pin-title').textContent = title;
+  $('.js-pin-input').value = $('.js-pin-confirm').value = '';
+  $('.js-pin-confirm').hidden = !confirm;
+  $('.js-pin-ok').textContent = button;
+  $('.js-pin-forgot').hidden = !forgot;
+  $('.js-pin-forgot').textContent = 'Forgot PIN?';
+  $('.js-pin-error').textContent = '';
+  $('.js-pin').hidden = false;
+  $('.js-pin-input').focus();
+  return new Promise((resolve) => { pinResolve = resolve; pinValidate = validate; });
+}
+function closePin(result) {
+  $('.js-pin').hidden = true;
+  const resolve = pinResolve;
+  pinResolve = null;
+  resolve?.(result);
+}
+async function submitPin() {
+  const pin = $('.js-pin-input').value;
+  const error = $('.js-pin-error');
+  if (!/^\d{4}$/.test(pin)) { error.textContent = 'Use exactly 4 digits.'; return; }
+  if (!$('.js-pin-confirm').hidden && $('.js-pin-confirm').value !== pin) { error.textContent = 'The two PINs do not match.'; return; }
+  const problem = await pinValidate(pin);
+  if (problem) { error.textContent = problem; $('.js-pin-input').value = ''; return; }
+  closePin(pin);
+}
+$('.js-pin-ok').addEventListener('click', submitPin);
+$('.js-pin-cancel').addEventListener('click', () => closePin(null));
+[$('.js-pin-input'), $('.js-pin-confirm')].forEach((input) => {
+  input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, ''); });
+  input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submitPin(); });
+});
+$('.js-pin-forgot').addEventListener('click', async (event) => {
+  if (!event.target.dataset.sure) {
+    event.target.dataset.sure = '1';
+    event.target.textContent = 'This deletes all locked notes. Tap again to confirm';
+    return;
+  }
+  delete event.target.dataset.sure;
+  const { error } = await db.rpc('reset_vault');
+  if (error) { $('.js-pin-error').textContent = error.message; return; }
+  vault = null;
+  vaultKey = null;
+  closePin(null);
+  closeEditor();
+  await loadNotes();
+  showToast('PIN removed along with the locked notes');
+});
+
+/* Keeping the vault open only as long as needed */
+function touchVault() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(lockVault, 5 * 60000);
+}
+async function lockVault() {
+  clearTimeout(idleTimer);
+  if (openNote?.locked) await closeEditor();
+  vaultKey = null;
+}
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(hideTimer);
+  if (document.hidden && vaultKey) hideTimer = setTimeout(lockVault, 60000);
+});
+
+async function unlockVault() {
+  if (vaultKey) { touchVault(); return true; }
+  if (!vault) return false;
+  const pin = await askPin({
+    title: 'Enter your PIN', button: 'Unlock', forgot: true,
+    validate: async (value) => {
+      const wait = pinWait();
+      if (wait) return `Too many tries. Wait ${wait} seconds.`;
+      const key = await checkPin(value);
+      if (!key) return pinWait() ? `Wrong PIN. Wait ${pinWait()} seconds.` : 'Wrong PIN.';
+      vaultKey = key;
+      return '';
+    }
+  });
+  if (pin !== null) touchVault();
+  return pin !== null;
+}
+
+async function createVault() {
+  const pin = await askPin({ title: 'Choose a 4-digit PIN', confirm: true, button: 'Set PIN', validate: async () => '' });
+  if (pin === null) return false;
+  const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const key = await deriveKey(pin, salt);
+  const row = { user_id: currentUser, salt, verifier: await seal(key, 'ok') };
+  const { error } = await db.from('note_vault').insert(row);
+  if (error) { showToast('Could not set the PIN: ' + error.message); return false; }
+  vault = row;
+  vaultKey = key;
+  touchVault();
+  showToast('PIN set. Remember it: it cannot be recovered.');
+  return true;
+}
+
+/* Notes list and editor */
+async function loadVault() {
+  const { data } = await db.from('note_vault').select('*').maybeSingle();
+  vault = data || null;
+}
+
+async function loadNotes() {
+  const { data, error } = await db.from('notes').select('*').order('updated_at', { ascending: false });
+  if (error) {
+    $('.js-notes-items').innerHTML = `<p class="empty-message">${error.code ? 'Notes are not set up yet. Run notes.sql in Supabase.' : 'Notes need an internet connection.'}</p>`;
+    return;
+  }
+  notes = data;
+  renderNotesList();
+}
+
+function renderNotesList() {
+  const query = $('.js-note-search').value.trim().toLowerCase();
+  const items = notes.filter((n) => n.locked || !query || (n.title + ' ' + n.body).toLowerCase().includes(query))
+    .filter((n) => !query || !n.locked);
+  const when = (n) => new Date(n.updated_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  $('.js-notes-items').innerHTML = items.map((n) => n.locked
+    ? `<button class="note-card ${openNote?.id === n.id ? 'on' : ''}" data-id="${escapeHTML(n.id)}"><strong>🔒 Locked note</strong><small>${when(n)}</small></button>`
+    : `<button class="note-card ${openNote?.id === n.id ? 'on' : ''}" data-id="${escapeHTML(n.id)}"><strong>${escapeHTML(n.title || 'Untitled')}</strong><span>${escapeHTML(n.body.replace(/\s+/g, ' ').slice(0, 80))}</span><small>${when(n)}</small></button>`
+  ).join('') || `<p class="empty-message">${query ? 'No notes match.' : 'No notes yet.'}</p>`;
+}
+
+async function enterNotes() {
+  notesShown = true;
+  await loadVault();
+  await loadNotes();
+}
+async function leaveNotes() {
+  notesShown = false;
+  await lockVault();
+  await closeEditor();
+}
+
+function setLockButton() {
+  $('.js-note-lock').textContent = openNote?.locked ? '🔓 Remove lock' : '🔒 Lock';
+}
+
+function showEditor(note, title, body) {
+  openNote = note;
+  $('.js-note-title').value = title;
+  $('.js-note-body').value = body;
+  $('.js-note-status').textContent = '';
+  $('.js-note-empty').hidden = true;
+  $('.js-note-fields').hidden = false;
+  $('.js-note-delete').textContent = 'Delete';
+  notesPage().classList.add('editing');
+  setLockButton();
+  renderNotesList();
+  (note.isNew ? $('.js-note-title') : $('.js-note-body')).focus();
+}
+const notesPage = () => $('.js-notes-page');
+
+async function closeEditor() {
+  await flushSave();
+  openNote = null;
+  $('.js-note-title').value = $('.js-note-body').value = '';
+  $('.js-note-fields').hidden = true;
+  $('.js-note-empty').hidden = false;
+  notesPage().classList.remove('editing');
+  renderNotesList();
+}
+
+async function openNoteById(id) {
+  const note = notes.find((n) => n.id === id);
+  if (!note) return;
+  await flushSave();
+  let title = note.title;
+  let body = note.body;
+  if (note.locked) {
+    if (!(await unlockVault())) return;
+    try {
+      const inside = JSON.parse(await unseal(vaultKey, note.secret));
+      title = inside.t;
+      body = inside.b;
+    } catch {
+      showToast('Could not open this note.');
+      return;
+    }
+  }
+  showEditor({ id, locked: note.locked, isNew: false }, title, body);
+}
+
+async function saveNote() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const note = openNote;
+  if (!note) return;
+  const title = $('.js-note-title').value;
+  const body = $('.js-note-body').value;
+  if (note.isNew && !title.trim() && !body.trim()) return;
+  if (note.locked && !vaultKey) return;
+  const row = { id: note.id, user_id: currentUser, locked: note.locked, title: '', body: '', secret: '', updated_at: new Date().toISOString() };
+  if (note.locked) row.secret = await seal(vaultKey, JSON.stringify({ t: title, b: body }));
+  else { row.title = title; row.body = body; }
+  $('.js-note-status').textContent = 'Saving…';
+  const { error } = await db.from('notes').upsert(row);
+  if (error) { $('.js-note-status').textContent = 'Not saved: ' + error.message; return; }
+  note.isNew = false;
+  const at = notes.findIndex((n) => n.id === note.id);
+  if (at < 0) notes.unshift(row); else notes[at] = row;
+  notes.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  renderNotesList();
+  $('.js-note-status').textContent = 'Saved';
+}
+const flushSave = async () => { if (saveTimer) await saveNote(); };
+
+function typed() {
+  if (!openNote) return;
+  if (openNote.locked) touchVault();
+  $('.js-note-status').textContent = 'Typing…';
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNote, 900);
+}
+$('.js-note-title').addEventListener('input', typed);
+$('.js-note-body').addEventListener('input', typed);
+$('.js-note-search').addEventListener('input', renderNotesList);
+$('.js-notes-items').addEventListener('click', (event) => {
+  const card = event.target.closest('[data-id]');
+  if (card) openNoteById(card.dataset.id);
+});
+$('.js-note-new').addEventListener('click', async () => {
+  await flushSave();
+  showEditor({ id: newId(), locked: false, isNew: true }, '', '');
+});
+$('.js-note-back').addEventListener('click', closeEditor);
+
+$('.js-note-lock').addEventListener('click', async () => {
+  if (!openNote) return;
+  if (openNote.locked) {
+    openNote.locked = false;
+  } else {
+    const ready = vault ? await unlockVault() : await createVault();
+    if (!ready) return;
+    openNote.locked = true;
+  }
+  setLockButton();
+  await saveNote();
+  showToast(openNote.locked ? 'Note locked' : 'Lock removed');
+});
+
+$('.js-note-delete').addEventListener('click', async (event) => {
+  if (!openNote) return;
+  if (!event.target.dataset.sure) {
+    event.target.dataset.sure = '1';
+    event.target.textContent = 'Tap again to delete';
+    return;
+  }
+  delete event.target.dataset.sure;
+  const id = openNote.id;
+  const { error } = await db.from('notes').delete().eq('id', id);
+  if (error) { showToast('Not deleted: ' + error.message); return; }
+  notes = notes.filter((n) => n.id !== id);
+  openNote = null;
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  await closeEditor();
+  showToast('Note deleted');
+});
+
+/* Settings: change the PIN */
+$('.js-pin-toggle').addEventListener('click', () => { $('.js-pin-form').hidden = !$('.js-pin-form').hidden; });
+$('.js-pin-save').addEventListener('click', async () => {
+  const message = $('.js-settings-message');
+  const [oldPin, newPin, again] = ['.js-pin-old', '.js-pin-new', '.js-pin-new2'].map((s) => $(s).value);
+  if (!vault) await loadVault();
+  if (!vault) { message.textContent = 'You choose a PIN when you lock your first note.'; return; }
+  if (!/^\d{4}$/.test(newPin)) { message.textContent = 'The new PIN needs exactly 4 digits.'; return; }
+  if (newPin !== again) { message.textContent = 'The new PINs do not match.'; return; }
+  if (pinWait()) { message.textContent = `Too many tries. Wait ${pinWait()} seconds.`; return; }
+  const oldKey = await checkPin(oldPin);
+  if (!oldKey) { message.textContent = 'Current PIN is wrong.'; return; }
+  const { data, error } = await db.from('notes').select('id,secret').eq('locked', true);
+  if (error) { message.textContent = error.message; return; }
+  const salt = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+  const newKey = await deriveKey(newPin, salt);
+  let secrets;
+  try {
+    secrets = await Promise.all(data.map(async (n) => ({ id: n.id, secret: await seal(newKey, await unseal(oldKey, n.secret)) })));
+  } catch { message.textContent = 'A locked note could not be read, so nothing was changed.'; return; }
+  const verifier = await seal(newKey, 'ok');
+  const result = await db.rpc('change_vault', { new_salt: salt, new_verifier: verifier, new_secrets: secrets });
+  if (result.error) { message.textContent = result.error.message; return; }
+  vault = { user_id: currentUser, salt, verifier };
+  vaultKey = newKey;
+  touchVault();
+  await loadNotes();
+  resetSettingsForms();
+  showToast('PIN changed');
+});

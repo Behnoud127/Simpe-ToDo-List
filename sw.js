@@ -1,6 +1,6 @@
 // Keeps the app available offline: loads from the network when it can, from the saved copy when it cannot.
 const CACHE = 'todo-shell-v1';
-const CORE = ['./', 'styles/12-todo-list.css', 'scrips/12-todo-js.js', 'scrips/config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
+const CORE = ['./', 'styles/12-todo-list.css', 'scrips/12-todo-js.js', 'scrips/config.js', 'manifest.webmanifest', 'pics/icon-192.png', 'pics/icon-512.png',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js'];
 
 self.addEventListener('install', (event) => {

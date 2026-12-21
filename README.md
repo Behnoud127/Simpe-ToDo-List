@@ -22,3 +22,5 @@ Now A Functional Setting With Usefull Options Is Available The App Also Can Be D
 
 
 Shared lists are now available for team projects of any kind you can share and add,remove people to your lists with other new features too (12/21/2026)
+
+A Better Design is now loaded into the app as well as the Notes Section that works seperately and keeps your notes , its safe and can be locked with a pin (12/21/20206)

@@ -24,6 +24,8 @@ const priorityInput = $('.js-priority');
 const categoryInput = $('.js-category');
 const categoryFilter = $('.js-category-filter');
 const repeatInput = $('.js-repeat');
+const assignMode = $('.js-assign-mode');
+const assignPeople = $('.js-assign-people');
 const notesInput = $('.js-notes');
 const searchInput = $('.js-search');
 const PRIORITY_NAMES = ['', 'Low', 'Medium', 'High']; // 0 = none
@@ -42,8 +44,8 @@ function newId() {
 }
 
 // ===== Database =====
-const toRow = (t) => ({ id: t.id, user_id: t.ownerId || currentUser, list_id: t.listId || null, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done, priority: Number(t.priority) || 0, category: t.category || '', repeat_every: t.repeatEvery || '', notes: t.notes || '', pinned: !!t.pinned, deleted_at: t.deletedAt || null, completed_at: t.completedAt || null });
-const fromRow = (r) => ({ id: r.id, ownerId: r.user_id, listId: r.list_id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done, priority: r.priority || 0, category: r.category || '', repeatEvery: r.repeat_every || '', notes: r.notes || '', pinned: !!r.pinned, deletedAt: r.deleted_at, completedAt: r.completed_at });
+const toRow = (t) => ({ id: t.id, user_id: t.ownerId || currentUser, list_id: t.listId || null, name: t.name, due_date: t.dueDate, due_time: t.dueTime || '', done: !!t.done, priority: Number(t.priority) || 0, category: t.category || '', repeat_every: t.repeatEvery || '', notes: t.notes || '', pinned: !!t.pinned, deleted_at: t.deletedAt || null, completed_at: t.completedAt || null, assignees: t.assignees || [], done_by: t.doneBy || [] });
+const fromRow = (r) => ({ id: r.id, ownerId: r.user_id, listId: r.list_id, name: r.name, dueDate: r.due_date, dueTime: r.due_time, done: r.done, priority: r.priority || 0, category: r.category || '', repeatEvery: r.repeat_every || '', notes: r.notes || '', pinned: !!r.pinned, deletedAt: r.deleted_at, completedAt: r.completed_at, assignees: r.assignees || [], doneBy: r.done_by || [] });
 
 let writeQueue = Promise.resolve(); // saves run one at a time, in order
 
@@ -72,6 +74,8 @@ async function flushOutbox() {
     let result;
     if (op.type === 'upsert') {
       result = await db.from('tasks').upsert(op.row);
+    } else if (op.type === 'toggle') {
+      result = await db.rpc('toggle_assigned', { task_id: op.id });
     } else {
       const query = db.from('tasks').update({ deleted_at: op.stamp }).eq('done', true).is('deleted_at', null);
       result = await (op.listId ? query.eq('list_id', op.listId) : query.is('list_id', null));
@@ -184,15 +188,16 @@ function renderTodoList() {
 
   $('.js-todo-list').innerHTML = shown.map((t) => {
     const overdue = !t.done && dueMoment(t) < new Date();
-    return `<article class="task-card panel ${overdue ? 'is-overdue' : ''}" data-id="${escapeHTML(t.id)}">
+    return `<article class="task-card panel ${overdue ? 'is-overdue' : ''} ${t.assignees?.length && !t.assignees.includes(currentUser) ? 'not-mine' : ''}" data-id="${escapeHTML(t.id)}">
       <label class="task-label ${t.done ? 'done' : ''}">
-        <input type="checkbox" class="task-checkbox" data-action="toggle" ${t.done ? 'checked' : ''}>
+        <input type="checkbox" class="task-checkbox" data-action="toggle" ${myTick(t) ? 'checked' : ''}>
         <span class="custom-check"></span>
         <span class="task-name">${escapeHTML(t.name)}</span>
       </label>
       ${t.notes ? `<div class="task-note">${escapeHTML(t.notes)}</div>` : ''}
       <div class="task-meta">
         <span>${formatDay(t.dueDate)}${t.dueTime ? ', ' + escapeHTML(t.dueTime) : ''}</span>
+        ${assignTag(t)}
         ${currentList && people[t.ownerId] ? `<span class="tag">by ${escapeHTML(people[t.ownerId])}</span>` : ''}
         ${t.repeatEvery ? `<span class="tag">↻ ${escapeHTML(t.repeatEvery)}</span>` : ''}
         ${t.category ? `<span class="tag">${escapeHTML(t.category)}</span>` : ''}
@@ -317,6 +322,7 @@ function resetForm() {
   categoryInput.value = prefs.category || '';
   repeatInput.value = '';
   notesInput.value = '';
+  updateAssignUI(true);
   setOptionsOpen(false);
   dateInput.value = currentFilter === 'calendar' ? selectedDate : dateKey(new Date());
   $('.js-add-button').textContent = 'Add task';
@@ -332,7 +338,11 @@ function addTodo() {
     return;
   }
 
-  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value, priority: Number(priorityInput.value), category: categoryInput.value, repeatEvery: repeatInput.value, notes: notesInput.value.trim() };
+  if (assignMode.value === 'some' && !readAssignees().length) {
+    $('.js-form-error').textContent = 'Pick at least one person to assign.';
+    return;
+  }
+  const details = { name, dueDate: dateInput.value, dueTime: timeInput.value, priority: Number(priorityInput.value), category: categoryInput.value, repeatEvery: repeatInput.value, notes: notesInput.value.trim(), assignees: readAssignees() };
   const existing = todoList.find((t) => t.id === editingId);
   const task = existing || { id: newId(), done: false, listId: currentList };
   Object.assign(task, details);
@@ -377,6 +387,7 @@ $('.js-todo-list').addEventListener('click', (event) => {
     categoryInput.value = task.category || '';
     repeatInput.value = task.repeatEvery || '';
     notesInput.value = task.notes || '';
+    fillAssign(task);
     markChanges();
     setOptionsOpen(true);
     $('.js-add-button').textContent = 'Save task';
@@ -385,6 +396,11 @@ $('.js-todo-list').addEventListener('click', (event) => {
     return;
   }
 
+  if (action === 'toggle' && task.assignees?.length) {
+    toggleAssigned(task);
+    renderTodoList();
+    return;
+  }
   if (action === 'toggle') {
     task.done = !task.done;
     task.completedAt = task.done ? new Date().toISOString() : null;
@@ -441,7 +457,7 @@ function addNextRepeat(task) {
   const [series, count = 0] = task.id.split('_');
   const id = `${series}_${Number(count) + 1}`;
   if (todoList.some((t) => t.id === id)) return;
-  const next = { ...task, id, done: false, dueDate: nextRepeatDate(task.dueDate, task.repeatEvery) };
+  const next = { ...task, id, done: false, doneBy: [], dueDate: nextRepeatDate(task.dueDate, task.repeatEvery) };
   todoList.push(next);
   saveTask(next);
   showToast('Next one added for ' + formatDay(next.dueDate));
@@ -911,7 +927,11 @@ function markChanges() {
 }
 
 $('.js-options-button').addEventListener('click', () => setOptionsOpen(!$('.js-options').classList.contains('open')));
-$('.js-options-done').addEventListener('click', () => setOptionsOpen(false));
+// Done on the phone panel adds or saves the task straight away
+$('.js-options-done').addEventListener('click', () => {
+  addTodo();
+  if ($('.js-form-error').textContent) { setOptionsOpen(false); nameInput.focus(); }   // show what is missing
+});
 $('.js-backdrop').addEventListener('click', () => setOptionsOpen(false));
 $('.js-options').addEventListener('input', markChanges);
 $('.js-options').addEventListener('change', markChanges);
@@ -1154,7 +1174,7 @@ async function notify(task, msLeft) {
   const body = msLeft > 60000 ? `Due in ${Math.round(msLeft / 60000)} min` : 'Due now';
   showToast(`⏰ ${task.name}: ${body}`);
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  const options = { body, icon: 'icon-192.png', tag: task.id };
+  const options = { body, icon: 'pics/icon-192.png', tag: task.id };
   try {
     const registration = await navigator.serviceWorker?.ready;
     if (registration) registration.showNotification(task.name, options);
@@ -1220,6 +1240,7 @@ function renderLists() {
     `<button data-list="" class="${info ? '' : 'on'}">My tasks</button>` +
     lists.map((l) => `<button data-list="${l.id}" class="${l.id === currentList ? 'on' : ''}">${escapeHTML(l.name)} <small>${l.members} people</small></button>`).join('') +
     '<button data-new class="new">＋ New shared list</button>';
+  updateAssignUI();
   $('.js-shared-current').hidden = !info;
   if (!info) return;
   $('.js-people-list').innerHTML = peopleRows.map((p) =>
@@ -1314,7 +1335,7 @@ $('.js-leave-list').addEventListener('click', async (event) => {
 async function pushNotice(title, body, tag) {
   showToast(body);
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  const options = { body, icon: 'icon-192.png', tag };
+  const options = { body, icon: 'pics/icon-192.png', tag };
   try {
     const registration = await navigator.serviceWorker?.ready;
     if (registration) registration.showNotification(title, options);
@@ -1883,3 +1904,70 @@ $('.js-pin-save').addEventListener('click', async () => {
   resetSettingsForms();
   showToast('PIN changed');
 });
+
+/* ===== Assigning tasks in shared lists ===== */
+const memberIds = () => peopleRows.map((p) => p.user_id);
+
+function updateAssignUI(reset = false) {
+  $('.js-assign-option').hidden = !currentList;
+  const checked = reset ? [] : [...assignPeople.querySelectorAll('input:checked')].map((i) => i.value);
+  assignPeople.innerHTML = peopleRows.map((p) =>
+    `<label class="check-row"><input type="checkbox" value="${p.user_id}" ${checked.includes(p.user_id) ? 'checked' : ''}> ${escapeHTML(p.username)}${p.user_id === currentUser ? ' (you)' : ''}</label>`).join('');
+  if (reset) assignMode.value = 'anyone';
+  assignPeople.hidden = assignMode.value !== 'some';
+}
+
+function readAssignees() {
+  if (!currentList) return [];
+  if (assignMode.value === 'everyone') return memberIds();
+  if (assignMode.value === 'some') return [...assignPeople.querySelectorAll('input:checked')].map((i) => i.value);
+  return [];
+}
+
+function fillAssign(task) {
+  updateAssignUI(true);
+  const list = task.assignees || [];
+  const all = memberIds();
+  if (!list.length) assignMode.value = 'anyone';
+  else if (all.length && all.every((id) => list.includes(id))) assignMode.value = 'everyone';
+  else {
+    assignMode.value = 'some';
+    assignPeople.querySelectorAll('input').forEach((box) => { box.checked = list.includes(box.value); });
+  }
+  assignPeople.hidden = assignMode.value !== 'some';
+}
+assignMode.addEventListener('change', () => { assignPeople.hidden = assignMode.value !== 'some'; markChanges(); });
+
+// The tick shows YOUR part when a task is assigned, otherwise the task itself
+function myTick(t) {
+  return t.assignees?.length ? (t.doneBy || []).includes(currentUser) : t.done;
+}
+
+function assignTag(t) {
+  if (!t.assignees?.length) return '';
+  const done = (id) => (t.doneBy || []).includes(id);
+  const names = t.assignees.map((id) => (id === currentUser ? 'you' : people[id] || 'someone') + (done(id) ? ' ✓' : ''));
+  const everyone = peopleRows.length > 1 && peopleRows.every((p) => t.assignees.includes(p.user_id));
+  const label = everyone
+    ? `Everyone ${t.assignees.filter(done).length}/${t.assignees.length}`
+    : names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3}` : '');
+  return `<span class="tag assigned" title="${escapeHTML(names.join(', '))}">👥 ${escapeHTML(label)}</span>`;
+}
+
+function toggleAssigned(task) {
+  if (!task.assignees.includes(currentUser)) {
+    showToast('Assigned to ' + task.assignees.map((id) => people[id] || 'someone').join(', ') + '. Only they can tick it.');
+    return;
+  }
+  const mine = (task.doneBy || []).includes(currentUser);
+  task.doneBy = mine ? task.doneBy.filter((id) => id !== currentUser) : [...(task.doneBy || []), currentUser];
+  const active = task.assignees.filter((id) => people[id]);        // people still in the list
+  if (active.length) {
+    task.done = active.every((id) => task.doneBy.includes(id));
+    task.completedAt = task.done ? new Date().toISOString() : null;
+  }
+  queueOp({ type: 'toggle', id: task.id });
+  rememberTasks();
+  syncSoon();
+  if (task.done && task.repeatEvery) addNextRepeat(task);
+}

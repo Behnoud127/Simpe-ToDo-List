@@ -327,3 +327,9 @@ body.focusing .main-content { padding-bottom: 90px; }
   .js-note-back { display: inline-flex; align-items: center; }
   .note-body { min-height: 55vh; }
 }
+
+/* Assigned tasks */
+.assign-box { flex: 1; display: grid; gap: 6px; min-width: 0; }
+.check-row { display: flex; align-items: center; gap: 8px; padding: 4px 2px; accent-color: var(--accent); }
+.tag.assigned { border-color: var(--accent); }
+.not-mine .custom-check { opacity: .35; }
